@@ -946,19 +946,12 @@ function setMineBusy(b) {
 }
 async function sendTx(to, data) {
   const w = getWallet(); if (!w) return null;
-  const tx = { from: state.addr, to, data };
-  /* gas 估算加 2.5 秒超时：OKX 钱包响应慢时不再卡住弹窗，估算失败用保守 gasLimit 兜底 */
-  try {
-    const g = await Promise.race([
-      w.request({ method: 'eth_estimateGas', params: [tx] }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('gas-timeout')), 2500))
-    ]);
-    tx.gas = '0x' + Math.floor(parseInt(g, 16) * 1.3).toString(16);
-    chainTip(false);
-  } catch (e) {
-    tx.gas = '0x' + (data.slice(0, 10) === SEL.deposit ? 400000 : 80000).toString(16);
-    if (e.message !== 'gas-timeout') chainTip(true); /* 链上模拟明确失败：提示网络/USDT0 临时异常 */
-  }
+  /* 直接带保守 gasLimit 发交易，不前置估算：弹窗立即出现（实测 approve≈4.6万 / deposit≈30万，绰绰有余） */
+  const tx = { from: state.addr, to, data, gas: '0x' + (data.slice(0, 10) === SEL.deposit ? 400000 : 80000).toString(16) };
+  /* 后台诊断（不阻塞弹窗）：仅当明确 revert 时提示链上异常，网络慢不提示 */
+  w.request({ method: 'eth_estimateGas', params: [{ from: state.addr, to, data }] })
+    .then(() => chainTip(false))
+    .catch(e => { if (String(e && e.message || e).toLowerCase().includes('revert')) chainTip(true); });
   return await w.request({ method: 'eth_sendTransaction', params: [tx] });
 }
 async function waitReceipt(h) {
@@ -1083,7 +1076,7 @@ async function claimOnchain() {
   /* 先查链上可领余额：没有产出就不发交易，避免空领被钱包判为异常合约调用 */
   try {
     const a = encA(state.addr);
-    const p = await rpcCall('eth_call', [{ to: POOL_ADDR, data: callData(SEL.pendingOf, [a]) }, 'latest'], 4000);
+    const p = await rpcCall('eth_call', [{ to: POOL_ADDR, data: callData(SEL.pendingOf, [a]) }, 'latest'], 1500);
     const pend = p ? Number(decU(p)) / 1e18 : (chainData ? chainData.pending : 0);
     if (!(pend > 0)) { toast('暂无可领取的产出（先质押才会有每日产出）'); renderPool(); return; }
   } catch (e) { /* 查询失败继续尝试领取，交给钱包判断 */ }
@@ -1103,27 +1096,21 @@ async function stakeOnchain(amountU) {
   const raw = BigInt(Math.round(amountU * 1e6));
   try {
     const a = encA(state.addr);
-    /* 授权额度快查：2.5 秒查不到就查本地缓存，不再干等 */
-    let alwHex = await rpcCall('eth_call', [{ to: USDT0_ADDR, data: callData(SEL.allowance, [a, encA(POOL_ADDR)]) }, 'latest'], 2500);
-    let alw = alwHex ? decU(alwHex) : null;
-    if (alw === null) {
-      /* 链上查询失败：用本地已授权额度兜底（授权成功后前端会记录） */
-      const cached = parseFloat(localStorage.getItem('okai_allowance_' + POOL_ADDR + '_' + state.addr) || '0');
-      alw = cached > 0 ? BigInt(Math.round(cached * 1e6)) : 0n;
+    /* 授权额度：优先本地缓存（毫秒级），无缓存才查链上且只等 1 秒，点击后尽快弹窗 */
+    let alw = null;
+    const cached = parseFloat(localStorage.getItem('okai_allowance_' + POOL_ADDR + '_' + state.addr) || '0');
+    if (cached > 0) { alw = BigInt(Math.round(cached * 1e6)); }
+    else {
+      const alwHex = await rpcCall('eth_call', [{ to: USDT0_ADDR, data: callData(SEL.allowance, [a, encA(POOL_ADDR)]) }, 'latest'], 1000);
+      alw = alwHex ? decU(alwHex) : 0n;
     }
     if (alw < raw) {
       /* 按本次金额精确授权：不弹无限额度，避免触发钱包风控拦截 */
       toast('请在钱包确认 USDT 授权（本次金额）…');
       const h = await sendTx(USDT0_ADDR, callData(SEL.approve, [encA(POOL_ADDR), encU6(raw)]));
-      const rc = await waitReceipt(h);
-      if (rc && rc.status !== '0x1') { toast('USDT 授权失败，请重试'); return; }
-      if (!rc) {
-        /* 收据没查到不一定是失败：回查 allowance 确认，避免已授权成功还重复弹 */
-        const alw2 = await rpcCall('eth_call', [{ to: USDT0_ADDR, data: callData(SEL.allowance, [a, encA(POOL_ADDR)]) }, 'latest'], 2500);
-        alw = alw2 ? decU(alw2) : null;
-        if (alw === null || alw < raw) { toast('USDT 授权未确认，请稍后重试'); return; }
-      }
       localStorage.setItem('okai_allowance_' + POOL_ADDR + '_' + state.addr, String(amountU));
+      /* 最多等 2 秒收据，没等到也继续：同钱包 nonce 顺序保证 approve 先于 deposit 上链 */
+      try { await Promise.race([waitReceipt(h), new Promise(r => setTimeout(() => r(null), 2000))]); } catch (e) {}
     }
     const ref = refFromUrl() || ZERO_ADDR;
     /* 链上预检：多节点并发模拟 deposit，全部失败则不发交易，避免钱包弹「第三方合约执行失败」 */
@@ -1150,7 +1137,9 @@ async function stakeOnchain(amountU) {
     const h2 = await sendTx(POOL_ADDR, callData(SEL.deposit, [encU6(raw), encA(ref)]));
     const rc2 = await waitReceipt(h2);
     if (rc2 && rc2.status === '0x1') { toast('质押成功'); await loadChain(state.addr); }
-    else toast('质押可能未完成，请刷新余额确认，勿重复提交');
+    else { /* 失败清授权缓存：下次自动重新走授权，避免缓存误判一直失败 */
+      localStorage.removeItem('okai_allowance_' + POOL_ADDR + '_' + state.addr);
+      toast('质押可能未完成，请刷新余额确认，勿重复提交'); }
     renderPool();
   } catch (e) { toast('质押未完成或已取消'); }
   finally { staking = false; setMineBusy(false); }
