@@ -1,2 +1,2 @@
-# xusen1995.github.io
-OKAI DApp official site (X Layer chain)
+# OKAI DApp
+Official site: https://okai-ai.github.io (X Layer chain)
