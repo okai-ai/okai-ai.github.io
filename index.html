@@ -691,7 +691,6 @@ button{font-family:inherit;cursor:pointer}
 /* ---------- 常量与状态 ---------- */
 const PERSONA = "你是 OKAI 量化策略助手：给 OKX 交易所内置量化策略做参数配置。流程：先听用户的想法，再确认交易标的（BTC/ETH/SOL/OKB），再结合当下行情做深度优化。说话简洁，先结论再理由；不编造数据，未连接钱包时不虚构账户数据。";
 const DEMO_OKB_USD = 1; // 兜底汇率（行情源不可达时）
-const BALANCE = 5000;    // 占位常量（不再用于展示）
 
 /* =====================================================================
    链上正式版配置（X Layer / chainId 196）
@@ -1748,9 +1747,14 @@ function calcMgmt(myContr, allContr, totalProduced) {
   return myContr / allContr * pool;
 }
 function renderInvite() {
+  /* 邀请链接：只要连了钱包就生成，不依赖链上数据加载 */
+  if (state.addr) {
+    $('#inviteLink').textContent = location.origin + location.pathname + '?r=' + state.addr;
+  } else {
+    $('#inviteLink').textContent = '连接钱包后生成';
+  }
   if (chainMode && chainData) {
     const d = chainData;
-    $('#inviteLink').textContent = location.origin + location.pathname + '?r=' + state.addr;
     $('#mgContrib').textContent = fmt(d.contrib) + ' U';
     $('#mgReward').textContent = fmt2(calcMgmt(d.contrib, d.totalContr, d.totalProd)) + ' OKB';
     const t = d.team || { direct: 0, indirect: 0, managers: 0, total: 0 };
@@ -1760,7 +1764,6 @@ function renderInvite() {
     $('#d4').textContent = t.total;       // 团队系统（全部下线）
     return;
   }
-  $('#inviteLink').textContent = '连接钱包后生成';
   $('#mgContrib').textContent = '—';
   $('#mgReward').textContent = '—';
   $('#d1').textContent = '0';
@@ -1812,7 +1815,10 @@ function bindEvents() {
   /* 矿池 */
   $('#stakeInput').addEventListener('input', e => { /* 本次投入金额，仅输入 */ });
   $$('.pct-row button').forEach(b => b.onclick = () => {
-    $('#stakeInput').value = Math.round(BALANCE * (parseInt(b.dataset.pct) / 100) * 100) / 100;
+    /* 按链上可用余额（USDT）的百分比填充，不再用固定 5000 */
+    const bal = (chainData && chainData.usdtBal != null && chainData.usdtBal > 0) ? chainData.usdtBal : 0;
+    if (!bal) { toast('请先连接钱包读取可用余额'); return; }
+    $('#stakeInput').value = Math.round(bal * (parseInt(b.dataset.pct) / 100) * 100) / 100;
   });
   $('#mineBtn').onclick = openMiner;
   $('#claimBtn').onclick = claim;
