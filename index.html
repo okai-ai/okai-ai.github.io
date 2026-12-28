@@ -1316,23 +1316,35 @@ function ensureOkaiTick() { if (okaiTimer) return; okaiTimer = setInterval(okaiT
 
 /* ---------- AI 对话（DeepSeek 大模型 + 本地兜底） ---------- */
 const DS_URL = 'https://api.deepseek.com/chat/completions';
-const DS_MODEL = 'deepseek-flash';
 const DS_MODELS = ['deepseek-flash', 'deepseek-v4-pro']; /* 主力模型下线时自动降级到下一个 */
 const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX 基金会的 AI 量化与算力矿池平台（X Layer 链，chainId 196）。你的能力：①量化策略参数设计（马丁/网格/利弗莫尔等战法，含开仓、加仓、止盈、止损条件，匹配 OKX 内置量化参数）；②行情分析（BTC/ETH/SOL/OKB 实时价格与当日建议）；③平台规则讲解（质押 USDT 挖 OKB：金本位 1:1，基础释放率 0.3%/天、每 7 天 +0.1%、最高 1%、每天 12:00 链上结算；直推 5%、间推 5%、团队管理奖 35% 池；OKAI 通证总量 1 亿枚、每日通缩燃烧）。回答要求：中文、口语化短句、先结论后解释、可直接执行，不堆砌表格。';
 const DS_DEFAULT_KEY = 'sk-2ad0d9bf66f0434eaab6db7200348f94'; // 项目默认 Key（公开可见，正式运营前建议换后端代理）
-function dsKey() { try { return localStorage.getItem('okai_ds_key') || DS_DEFAULT_KEY; } catch (e) { return DS_DEFAULT_KEY; } }
+function dsKey() { try { const k = localStorage.getItem('okai_ds_key'); return k === null ? DS_DEFAULT_KEY : k.trim(); } catch (e) { return DS_DEFAULT_KEY; } }
 function dsSetKey(k) { try { localStorage.setItem('okai_ds_key', String(k || '').trim()); } catch (e) {} }
-async function dsChatOnce(model, key, messages, onDelta, onUsage) {
-  const res = await fetch(DS_URL, {
+/* ---------- 多通道连接层：主通道 DeepSeek，失败自动降级备用 AI，全挂再用本地引擎 ---------- */
+const AI_CHANNELS = [
+  { id: 'deepseek', name: 'DeepSeek', url: DS_URL, models: DS_MODELS, primary: true,
+    headers: () => ({ 'Authorization': 'Bearer ' + dsKey() }),
+    payload: (model, messages) => ({ model: model, messages: messages, stream: true, max_tokens: 900, stream_options: { include_usage: true } }) },
+  { id: 'backup', name: '备用 AI', url: 'https://text.pollinations.ai/openai', models: ['openai'], primary: false,
+    headers: () => ({}),
+    payload: (model, messages) => ({ model: model, messages: messages, stream: true, max_tokens: 900 }) }
+];
+const AI_COOLDOWN = 5 * 60 * 1000; /* 通道故障后熔断 5 分钟，期间直接走下一通道 */
+const aiHealth = { deepseek: { failUntil: 0, reason: '' }, backup: { failUntil: 0, reason: '' } };
+
+async function aiStream(ch, model, messages, onDelta, onUsage) {
+  const res = await fetch(ch.url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
-    body: JSON.stringify({ model: model, messages: messages, stream: true, max_tokens: 900, stream_options: { include_usage: true } })
+    headers: Object.assign({ 'Content-Type': 'application/json' }, ch.headers()),
+    body: JSON.stringify(ch.payload(model, messages))
   });
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = (j.error && j.error.message) || ''; } catch (e) {}
     throw new Error('HTTP ' + res.status + (msg ? ' · ' + msg : ''));
   }
+  if (!res.body) throw new Error('当前环境不支持流式读取');
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
@@ -1356,21 +1368,34 @@ async function dsChatOnce(model, key, messages, onDelta, onUsage) {
     }
   }
 }
-async function dsChat(messages, onDelta, onUsage) {
-  const key = dsKey();
-  let lastErr = null;
-  for (let mi = 0; mi < DS_MODELS.length; mi++) {
-    try {
-      return await dsChatOnce(DS_MODELS[mi], key, messages, onDelta, onUsage);
-    } catch (e) {
-      lastErr = e;
-      const em = String(e && e.message || '');
-      /* 余额/Key 类错误不重试；只有模型不存在才换下一个模型 */
-      if (/insufficient|balance|401|403/i.test(em) || mi === DS_MODELS.length - 1) throw e;
-      if (!/model|not found|does not exist/i.test(em)) throw e;
+
+/* 依次尝试可用通道，返回实际命中的通道；已吐字的通道不再降级，避免内容拼接错乱 */
+async function aiChat(messages, onDelta, onUsage) {
+  const now = Date.now();
+  let emitted = false, lastErr = null;
+  const delta = c => { emitted = true; onDelta(c); };
+  for (const ch of AI_CHANNELS) {
+    if (ch.id === 'deepseek' && !dsKey()) { lastErr = new Error('未配置 DeepSeek Key'); continue; }
+    const h = aiHealth[ch.id];
+    if (h.failUntil > now) { lastErr = new Error(ch.name + ' 熔断中（' + h.reason + '）'); continue; }
+    for (let mi = 0; mi < ch.models.length; mi++) {
+      try {
+        await aiStream(ch, ch.models[mi], messages, delta, onUsage);
+        h.failUntil = 0; h.reason = '';
+        return ch;
+      } catch (e) {
+        lastErr = e;
+        const em = String(e && e.message || '');
+        if (emitted) throw e;                                    /* 已经吐字，不能再换通道拼接 */
+        const modelGone = /model|not found|does not exist/i.test(em) && !/insufficient|balance|40[123]/i.test(em);
+        if (modelGone && mi < ch.models.length - 1) continue;    /* 只是模型下线，换下一个模型 */
+        h.failUntil = Date.now() + AI_COOLDOWN;                  /* 通道级故障，熔断冷却 */
+        h.reason = em.replace(/^HTTP \d+ · /, '').slice(0, 40);
+        break;
+      }
     }
   }
-  throw lastErr;
+  throw lastErr || new Error('所有 AI 通道都不可用');
 }
 let dsHist = [];
 let chatCtx = null;
@@ -1422,37 +1447,47 @@ function updateDsStatus(ok, label) {
   el.querySelector('b').textContent = label;
 }
 async function pingDs() {
-  const key = dsKey();
-  /* 先查真实余额：/models 在欠费时仍返回 200，会误报"在线" */
-  try {
-    const res = await fetch('https://api.deepseek.com/user/balance', { headers: { 'Authorization': 'Bearer ' + key } });
-    if (res.status === 401) return updateDsStatus(false, 'DeepSeek Key 无效');
-    if (res.ok) {
-      const j = await res.json().catch(() => null);
-      if (j && j.is_available === false) return updateDsStatus(false, 'DeepSeek 余额不足');
-      return updateDsStatus(true, 'DeepSeek 在线');
-    }
-  } catch (e) { /* 余额接口跨域受限时，降级用 models 探测 */ }
-  try {
-    const res = await fetch('https://api.deepseek.com/models', { headers: { 'Authorization': 'Bearer ' + key } });
-    updateDsStatus(res.ok, res.ok ? 'DeepSeek 在线' : 'DeepSeek Key 异常');
-  } catch (e) { updateDsStatus(false, 'DeepSeek 连不上'); }
+  const now = Date.now();
+  let ok = false, label = '';
+  if (dsKey()) {
+    try {
+      const res = await fetch('https://api.deepseek.com/user/balance', { headers: { 'Authorization': 'Bearer ' + dsKey() } });
+      if (res.status === 401) label = 'DeepSeek Key 无效';
+      else if (res.ok) {
+        const j = await res.json().catch(() => null);
+        if (j && j.is_available === false) label = 'DeepSeek 余额不足';
+        else { ok = true; label = 'DeepSeek 在线'; }
+      } else label = 'DeepSeek 异常';
+    } catch (e) { label = 'DeepSeek 连不上'; }
+  } else label = '未配置 DeepSeek Key';
+  if (ok) { aiHealth.deepseek.failUntil = 0; aiHealth.deepseek.reason = ''; }
+  else {
+    aiHealth.deepseek.failUntil = now + AI_COOLDOWN;
+    aiHealth.deepseek.reason = label;
+    try {
+      const r = await fetch('https://text.pollinations.ai/models');
+      if (r.ok) { ok = true; label = '备用 AI 在线'; aiHealth.backup.failUntil = 0; aiHealth.backup.reason = ''; }
+      else label = 'AI 通道不可用';
+    } catch (e) { label = 'AI 通道不可用'; }
+  }
+  updateDsStatus(ok, label);
 }
 function makeStreamBubble() {
   const wrap = document.createElement('div');
   wrap.className = 'bubble ai';
   return {
     el: wrap,
-    finish: (text, usage) => {
+    finish: (text, usage, channel) => {
       const sp = document.createElement('button');
       sp.className = 'speak'; sp.textContent = '🔊 朗读';
       sp.dataset.text = text;
       sp.onclick = () => speak(text);
       wrap.appendChild(sp);
-      if (usage && usage.total_tokens) {
+      if (channel) {
         const tag = document.createElement('span');
-        tag.style.cssText = 'display:inline-block;margin-right:8px;font-size:10px;color:#00c806;background:rgba(0,200,6,0.08);padding:2px 8px;border-radius:8px';
-        tag.textContent = 'DeepSeek 已调用 · ' + usage.total_tokens + ' tokens';
+        const c = channel.primary ? '#00c806' : '#0a84ff';
+        tag.style.cssText = 'display:inline-block;margin-right:8px;font-size:10px;padding:2px 8px;border-radius:8px;color:' + c + ';background:' + (channel.primary ? 'rgba(0,200,6,0.08)' : 'rgba(10,132,255,0.08)');
+        tag.textContent = channel.name + (usage && usage.total_tokens ? ' · ' + usage.total_tokens + ' tokens' : '');
         wrap.insertBefore(tag, sp);
       }
     }
@@ -1471,11 +1506,6 @@ async function sendMessage(text, opts) {
   typing.innerHTML = '<i></i><i></i><i></i>';
   $('#msgs').appendChild(typing);
   if (opts.instant) { typing.remove(); addMsg('ai', aiReply(text).text); return; }
-  if (!dsKey()) {
-    typing.remove();
-    addMsg('ai', '还没有配置 DeepSeek API Key。\n点右上角 ⚙ 填入你的 Key（sk- 开头，platform.deepseek.com 申请）即可开始 AI 对话。');
-    return;
-  }
   dsHist.push({ role: 'user', content: text });
   if (dsHist.length > 14) dsHist = dsHist.slice(-14);
   let bubble = null, acc = '';
@@ -1484,30 +1514,27 @@ async function sendMessage(text, opts) {
     typing.remove();
     $('#msgs').appendChild(bubble.el);
     let lastUsage = null;
-    await dsChat([{ role: 'system', content: DS_PERSONA }].concat(dsHist), (chunk) => {
+    const ch = await aiChat([{ role: 'system', content: DS_PERSONA }].concat(dsHist), (chunk) => {
       acc += chunk;
       bubble.el.textContent = acc;
       $('#msgs').scrollTop = $('#msgs').scrollHeight;
     }, (usage) => { lastUsage = usage; });
-    bubble.finish(acc, lastUsage);
-    updateDsStatus(true, 'DeepSeek 在线');
+    bubble.finish(acc, lastUsage, ch);
+    updateDsStatus(true, ch.name + ' 在线');
     dsHist.push({ role: 'assistant', content: acc });
     if (dsHist.length > 14) dsHist = dsHist.slice(-14);
   } catch (e) {
     typing.remove();
-    if (bubble && bubble.el && !acc) bubble.el.remove();          /* 空气泡不留，失败要有明确提示 */
-    if (dsHist.length && dsHist[dsHist.length - 1].role === 'user') dsHist.pop();  /* 失败回滚，避免污染上下文 */
     const em = String(e && e.message || '');
-    if (/insufficient|balance/i.test(em)) {
-      updateDsStatus(false, 'DeepSeek 余额不足');
-      addMsg('ai', '⚠️ DeepSeek API 账户余额不足，AI 暂时无法回答。\n\n注意：网页版 chat.deepseek.com 和 API 平台 platform.deepseek.com 是两套独立计费，网页能聊不代表 API 有余额。\n\n充值：platform.deepseek.com → 登录 → 充值\n充完刷新本页即可继续，不用改任何设置。');
-    } else if (/401|invalid.*key|authentication/i.test(em)) {
-      updateDsStatus(false, 'DeepSeek Key 无效');
-      addMsg('ai', '⚠️ DeepSeek API Key 无效或已失效。\n\n点右上角 ⚙ 换成新的 Key（platform.deepseek.com 申请）。');
-    } else {
-      addMsg('ai', '⚠️ DeepSeek 请求失败：' + em + '。\n\n可能原因：① 当前环境拦截了外部请求（本地文件预览时常见，请用线上版打开）；② Key 额度用尽；③ 网络问题。\n\n重试一次或点右上角 ⚙ 检查 Key。');
+    if (acc) {                                   /* 已经吐了字：保留内容，不降级不重发 */
+      bubble.finish(acc, null, null);
+      dsHist.push({ role: 'assistant', content: acc });
+      return;
     }
-    updateDsStatus(false, 'DeepSeek 连接失败');
+    if (bubble && bubble.el) bubble.el.remove();  /* 空气泡不留 */
+    if (dsHist.length && dsHist[dsHist.length - 1].role === 'user') dsHist.pop();  /* 失败回滚，避免污染上下文 */
+    updateDsStatus(false, '云端 AI 不可用');
+    addMsg('ai', aiReply(text).text + '\n\n———\n云端 AI 通道暂时不可用（' + em.slice(0, 70) + '），以上由本地策略引擎回复。');
   }
 }
 /* ---------- 语音：朗读（豆包式音调） ---------- */
