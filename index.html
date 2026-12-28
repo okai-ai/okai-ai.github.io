@@ -1126,6 +1126,26 @@ async function stakeOnchain(amountU) {
       localStorage.setItem('okai_allowance_' + state.addr, String(amountU));
     }
     const ref = refFromUrl() || ZERO_ADDR;
+    /* 链上预检：多节点并发模拟 deposit，全部失败则不发交易，避免钱包弹「第三方合约执行失败」 */
+    const depData = callData(SEL.deposit, [encU6(raw), encA(ref)]);
+    const sims = await Promise.all(RPC_LIST.map(u => (async () => {
+      try {
+        const ctl = new AbortController();
+        const to = setTimeout(() => ctl.abort(), 5000);
+        const j = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: POOL_ADDR, data: depData, from: state.addr }, 'latest'] }),
+          signal: ctl.signal }).then(r => r.json()).finally(() => clearTimeout(to));
+        return { node: u, ok: !!j.result };
+      } catch (e) { return { node: u, ok: null }; }
+    })()));
+    const simOk = sims.filter(s => s.ok === true).length;
+    const simFail = sims.filter(s => s.ok === false).length;
+    if (simFail > 0 && simOk === 0) {
+      toast('链上模拟失败：USDT0 或网络暂时异常，请稍后重试');
+      chainTip(true);
+      return;
+    }
+    chainTip(false);
     toast('请在钱包确认质押…');
     const h2 = await sendTx(POOL_ADDR, callData(SEL.deposit, [encU6(raw), encA(ref)]));
     const rc2 = await waitReceipt(h2);
