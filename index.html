@@ -702,9 +702,9 @@ const DEMO_OKB_USD = 1; // 兜底汇率（行情源不可达时）
    ===================================================================== */
 const CHAIN_ID = 196;
 const RPC_LIST = ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com', 'https://xlayer.drpc.org'];
-const POOL_ADDR = '0xBA7BE775280959B351D11E223B9767Be18bE3499';
+const POOL_ADDR = '0xC6C72fEA06E9fbE6F0C2211932eCb0F933910E50';
 const USDT0_ADDR = '0x779Ded0c9e1022225f8E0630b35a9b54bE713736';
-const OKAI_ADDR = '0x3498Db492567c1103d6A65Ae356768ba9705DE53';
+const OKAI_ADDR = '0x6C378f026f8fd1a99E25D8495280396854485918';
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
 const SEL = { /* 预计算函数选择器（免 keccak 依赖） */
   approve: '0x095ea7b3', balanceOf: '0x70a08231', allowance: '0xdd62ed3e',
@@ -1108,7 +1108,7 @@ async function stakeOnchain(amountU) {
     let alw = alwHex ? decU(alwHex) : null;
     if (alw === null) {
       /* 链上查询失败：用本地已授权额度兜底（授权成功后前端会记录） */
-      const cached = parseFloat(localStorage.getItem('okai_allowance_' + state.addr) || '0');
+      const cached = parseFloat(localStorage.getItem('okai_allowance_' + POOL_ADDR + '_' + state.addr) || '0');
       alw = cached > 0 ? BigInt(Math.round(cached * 1e6)) : 0n;
     }
     if (alw < raw) {
@@ -1123,7 +1123,7 @@ async function stakeOnchain(amountU) {
         alw = alw2 ? decU(alw2) : null;
         if (alw === null || alw < raw) { toast('USDT 授权未确认，请稍后重试'); return; }
       }
-      localStorage.setItem('okai_allowance_' + state.addr, String(amountU));
+      localStorage.setItem('okai_allowance_' + POOL_ADDR + '_' + state.addr, String(amountU));
     }
     const ref = refFromUrl() || ZERO_ADDR;
     /* 链上预检：多节点并发模拟 deposit，全部失败则不发交易，避免钱包弹「第三方合约执行失败」 */
