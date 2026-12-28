@@ -420,6 +420,8 @@ button{font-family:inherit;cursor:pointer}
         <button id="dsSave" style="flex:1;padding:12px;border:none;border-radius:12px;background:#000;color:#fff;font-size:14px;font-weight:600">保存</button>
         <button id="dsClose" style="flex:1;padding:12px;border:1px solid #ddd;border-radius:12px;background:#fff;font-size:14px">取消</button>
       </div>
+      <button id="dsDiag" style="width:100%;margin-top:10px;padding:11px;border:1px solid #ddd;border-radius:12px;background:#f7f7f7;font-size:13px;font-weight:600">🔌 诊断连接</button>
+      <div id="dsDiagOut" style="display:none;margin-top:10px;padding:10px 12px;border-radius:10px;background:#f5f5f7;font-size:11.5px;line-height:1.75;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,monospace"></div>
       <p class="modal-skip">Key 只保存在你的手机本地，不会上传到任何服务器</p>
     </div>
   </div>
@@ -487,7 +489,7 @@ button{font-family:inherit;cursor:pointer}
         <header class="chat-head">
           <div class="brand"><span class="logo sm">OKAI</span><div><b>OKAI</b><i>量化助手 · DeepSeek 在线</i></div></div>
           <div class="head-right">
-            <span class="chip" id="dsStatus" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--gray);margin-right:8px"><span class="dot" style="background:#888"></span><b>DeepSeek 检测中</b></span>
+            <span class="chip" id="dsStatus" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--gray);margin-right:8px;cursor:pointer" title="点击立即重新检测 DeepSeek 连接"><span class="dot" style="background:#888"></span><b>DeepSeek 检测中</b></span>
             <button class="gear" id="dsGear" title="设置 DeepSeek API Key" style="background:none;border:none;font-size:20px;cursor:pointer">⚙</button>
             <div class="chip off" id="headAddr"><span class="dot"></span><b>未连接</b></div>
           </div>
@@ -1314,14 +1316,39 @@ function okaiTick() {
 }
 function ensureOkaiTick() { if (okaiTimer) return; okaiTimer = setInterval(okaiTick, 2500); }
 
-/* ---------- AI 对话（DeepSeek 大模型 + 本地兜底） ---------- */
-const DS_URL = 'https://api.deepseek.com/chat/completions';
+/* ---------- AI 对话：DeepSeek 主通道 + 备用 AI + 本地兜底 ---------- */
+const DS_HOST = 'https://api.deepseek.com';
+const DS_URL = DS_HOST + '/chat/completions';
+const DS_BALANCE = DS_HOST + '/user/balance';
 const DS_MODELS = ['deepseek-flash', 'deepseek-v4-pro']; /* 主力模型下线时自动降级到下一个 */
 const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX 基金会的 AI 量化与算力矿池平台（X Layer 链，chainId 196）。你的能力：①量化策略参数设计（马丁/网格/利弗莫尔等战法，含开仓、加仓、止盈、止损条件，匹配 OKX 内置量化参数）；②行情分析（BTC/ETH/SOL/OKB 实时价格与当日建议）；③平台规则讲解（质押 USDT 挖 OKB：金本位 1:1，基础释放率 0.3%/天、每 7 天 +0.1%、最高 1%、每天 12:00 链上结算；直推 5%、间推 5%、团队管理奖 35% 池；OKAI 通证总量 1 亿枚、每日通缩燃烧）。回答要求：中文、口语化短句、先结论后解释、可直接执行，不堆砌表格。';
 const DS_DEFAULT_KEY = 'sk-2ad0d9bf66f0434eaab6db7200348f94'; // 项目默认 Key（公开可见，正式运营前建议换后端代理）
 function dsKey() { try { const k = localStorage.getItem('okai_ds_key'); return k === null ? DS_DEFAULT_KEY : k.trim(); } catch (e) { return DS_DEFAULT_KEY; } }
 function dsSetKey(k) { try { localStorage.setItem('okai_ds_key', String(k || '').trim()); } catch (e) {} }
-/* ---------- 多通道连接层：主通道 DeepSeek，失败自动降级备用 AI，全挂再用本地引擎 ---------- */
+
+/* ---------- 错误分类：不同原因用不同冷却。余额问题冷却短，充值后能快速自动恢复 ---------- */
+const AI_KIND = {
+  balance:   { cd: 45e3,  label: '余额不足' },
+  auth:      { cd: 900e3, label: 'Key 无效' },
+  ratelimit: { cd: 20e3,  label: '触发限流' },
+  server:    { cd: 45e3,  label: '服务异常' },
+  network:   { cd: 15e3,  label: '连不上' },
+  timeout:   { cd: 15e3,  label: '响应超时' },
+  model:     { cd: 0,     label: '模型不可用' },
+  other:     { cd: 45e3,  label: '异常' }
+};
+function aiErrKind(status, msg) {
+  const m = String(msg || '').toLowerCase();
+  if (status === 402 || /insufficient|balance/.test(m)) return 'balance';
+  if (status === 401 || /authentication|api key.*invalid/.test(m)) return 'auth';
+  if (status === 429 || /rate.?limit|too many/.test(m)) return 'ratelimit';
+  if (status === 404 || /model.*(not found|does not exist)/.test(m)) return 'model';
+  if (status >= 500) return 'server';
+  return 'other';
+}
+function mkErr(msg, kind) { const e = new Error(msg); e.kind = kind || 'other'; return e; }
+
+/* ---------- 多通道：主通道 DeepSeek，失败自动降级备用 AI，全挂再用本地引擎 ---------- */
 const AI_CHANNELS = [
   { id: 'deepseek', name: 'DeepSeek', url: DS_URL, models: DS_MODELS, primary: true,
     headers: () => ({ 'Authorization': 'Bearer ' + dsKey() }),
@@ -1330,43 +1357,63 @@ const AI_CHANNELS = [
     headers: () => ({}),
     payload: (model, messages) => ({ model: model, messages: messages, stream: true, max_tokens: 900 }) }
 ];
-const AI_COOLDOWN = 5 * 60 * 1000; /* 通道故障后熔断 5 分钟，期间直接走下一通道 */
-const aiHealth = { deepseek: { failUntil: 0, reason: '' }, backup: { failUntil: 0, reason: '' } };
+const aiHealth = {
+  deepseek: { failUntil: 0, kind: '', reason: '', tries: 0, okAt: 0 },
+  backup:   { failUntil: 0, kind: '', reason: '', tries: 0, okAt: 0 }
+};
 
+/* 带超时的流式请求：20 秒内必须连上并出首字，出首字后放宽到 60 秒 */
 async function aiStream(ch, model, messages, onDelta, onUsage) {
-  const res = await fetch(ch.url, {
-    method: 'POST',
-    headers: Object.assign({ 'Content-Type': 'application/json' }, ch.headers()),
-    body: JSON.stringify(ch.payload(model, messages))
-  });
+  const ctl = new AbortController();
+  let got = false, timer = null;
+  const arm = ms => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), ms); };
+  arm(20000);
+  let res;
+  try {
+    res = await fetch(ch.url, {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, ch.headers()),
+      body: JSON.stringify(ch.payload(model, messages)),
+      signal: ctl.signal
+    });
+  } catch (e) {
+    clearTimeout(timer);
+    throw ctl.signal.aborted ? mkErr('响应超时', 'timeout') : mkErr('网络不通', 'network');
+  }
   if (!res.ok) {
+    clearTimeout(timer);
     let msg = '';
     try { const j = await res.json(); msg = (j.error && j.error.message) || ''; } catch (e) {}
-    throw new Error('HTTP ' + res.status + (msg ? ' · ' + msg : ''));
+    throw mkErr('HTTP ' + res.status + (msg ? ' · ' + msg : ''), aiErrKind(res.status, msg));
   }
-  if (!res.body) throw new Error('当前环境不支持流式读取');
+  if (!res.body) { clearTimeout(timer); throw mkErr('当前环境不支持流式读取', 'other'); }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (payload === '[DONE]') return;
-      try {
-        const j = JSON.parse(payload);
-        if (j.usage && onUsage) onUsage(j.usage);
-        const d = j.choices && j.choices[0] && j.choices[0].delta;
-        if (d && d.content) onDelta(d.content);
-      } catch (e) {}
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!got) { got = true; arm(60000); }
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') { clearTimeout(timer); return; }
+        try {
+          const j = JSON.parse(payload);
+          if (j.usage && onUsage) onUsage(j.usage);
+          const d = j.choices && j.choices[0] && j.choices[0].delta;
+          if (d && d.content) onDelta(d.content);
+        } catch (e) {}
+      }
     }
-  }
+  } catch (e) {
+    throw ctl.signal.aborted ? mkErr('传输中断', 'timeout') : mkErr('网络中断', 'network');
+  } finally { clearTimeout(timer); }
 }
 
 /* 依次尝试可用通道，返回实际命中的通道；已吐字的通道不再降级，避免内容拼接错乱 */
@@ -1375,27 +1422,44 @@ async function aiChat(messages, onDelta, onUsage) {
   let emitted = false, lastErr = null;
   const delta = c => { emitted = true; onDelta(c); };
   for (const ch of AI_CHANNELS) {
-    if (ch.id === 'deepseek' && !dsKey()) { lastErr = new Error('未配置 DeepSeek Key'); continue; }
+    if (ch.id === 'deepseek' && !dsKey()) { lastErr = mkErr('未配置 DeepSeek Key', 'auth'); continue; }
     const h = aiHealth[ch.id];
-    if (h.failUntil > now) { lastErr = new Error(ch.name + ' 熔断中（' + h.reason + '）'); continue; }
+    if (h.failUntil > now) {
+      lastErr = mkErr(ch.name + ' ' + ((AI_KIND[h.kind] || AI_KIND.other).label), h.kind);
+      continue;
+    }
+    let chErr = null;
     for (let mi = 0; mi < ch.models.length; mi++) {
-      try {
-        await aiStream(ch, ch.models[mi], messages, delta, onUsage);
-        h.failUntil = 0; h.reason = '';
-        return ch;
-      } catch (e) {
-        lastErr = e;
-        const em = String(e && e.message || '');
-        if (emitted) throw e;                                    /* 已经吐字，不能再换通道拼接 */
-        const modelGone = /model|not found|does not exist/i.test(em) && !/insufficient|balance|40[123]/i.test(em);
-        if (modelGone && mi < ch.models.length - 1) continue;    /* 只是模型下线，换下一个模型 */
-        h.failUntil = Date.now() + AI_COOLDOWN;                  /* 通道级故障，熔断冷却 */
-        h.reason = em.replace(/^HTTP \d+ · /, '').slice(0, 40);
-        break;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await aiStream(ch, ch.models[mi], messages, delta, onUsage);
+          h.failUntil = 0; h.kind = ''; h.reason = ''; h.tries = 0; h.okAt = Date.now();
+          if (ch.id === 'deepseek') stopProbe();
+          return ch;
+        } catch (e) {
+          lastErr = chErr = e;
+          if (emitted) throw e;                                   /* 已经吐字，不能再换通道拼接 */
+          const kind = e.kind || 'other';
+          if (kind === 'model') break;                            /* 模型下线，换下一个模型 */
+          if ((kind === 'network' || kind === 'timeout') && attempt === 0) {   /* 网络抖动重试一次 */
+            await new Promise(r => setTimeout(r, 700));
+            continue;
+          }
+          break;
+        }
       }
+      if (chErr && chErr.kind === 'model') continue;              /* 换下一个模型 */
+      break;
+    }
+    if (chErr) {
+      const kind = chErr.kind || 'other';
+      const k = AI_KIND[kind] || AI_KIND.other;
+      h.kind = kind; h.reason = k.label; h.tries = (h.tries || 0) + 1;
+      h.failUntil = Date.now() + k.cd;
+      if (ch.id === 'deepseek') scheduleProbe();                  /* 主通道故障，后台自动重连 */
     }
   }
-  throw lastErr || new Error('所有 AI 通道都不可用');
+  throw lastErr || mkErr('所有 AI 通道都不可用', 'other');
 }
 let dsHist = [];
 let chatCtx = null;
@@ -1439,45 +1503,116 @@ function addMsg(role, text) {
   $('#msgs').appendChild(wrap);
   $('#msgs').scrollTop = $('#msgs').scrollHeight;
 }
-function updateDsStatus(ok, label) {
+/* ---------- 连接状态、探测与自动重连 ---------- */
+function refreshAiBadge() {
+  const ds = aiHealth.deepseek, bk = aiHealth.backup, now = Date.now();
+  const dsOk = ds.failUntil <= now, bkOk = bk.failUntil <= now;
+  let ok, label, tip;
+  if (dsOk) { ok = true; label = 'DeepSeek 在线'; tip = ''; }
+  else if (bkOk) { ok = true; label = '备用 AI 在线'; tip = 'DeepSeek：' + ds.reason; }
+  else { ok = false; label = 'AI 不可用'; tip = 'DeepSeek：' + ds.reason + '；备用：' + bk.reason; }
   const el = $('#dsStatus');
-  if (!el) return;
-  const dot = el.querySelector('.dot');
-  dot.style.background = ok ? '#00c806' : '#e5484d';
-  el.querySelector('b').textContent = label;
-}
-async function pingDs() {
-  const now = Date.now();
-  let ok = false, label = '';
-  if (dsKey()) {
-    try {
-      const res = await fetch('https://api.deepseek.com/user/balance', { headers: { 'Authorization': 'Bearer ' + dsKey() } });
-      if (res.status === 401) label = 'DeepSeek Key 无效';
-      else if (res.ok) {
-        const j = await res.json().catch(() => null);
-        if (j && j.is_available === false) label = 'DeepSeek 余额不足';
-        else { ok = true; label = 'DeepSeek 在线'; }
-      } else label = 'DeepSeek 异常';
-    } catch (e) { label = 'DeepSeek 连不上'; }
-  } else label = '未配置 DeepSeek Key';
-  if (ok) { aiHealth.deepseek.failUntil = 0; aiHealth.deepseek.reason = ''; }
-  else {
-    aiHealth.deepseek.failUntil = now + AI_COOLDOWN;
-    aiHealth.deepseek.reason = label;
-    try {
-      const r = await fetch('https://text.pollinations.ai/models');
-      if (r.ok) { ok = true; label = '备用 AI 在线'; aiHealth.backup.failUntil = 0; aiHealth.backup.reason = ''; }
-      else label = 'AI 通道不可用';
-    } catch (e) { label = 'AI 通道不可用'; }
+  if (el) {
+    const dot = el.querySelector('.dot');
+    if (dot) dot.style.background = ok ? '#00c806' : '#e5484d';
+    const b = el.querySelector('b');
+    if (b) b.textContent = label;
+    el.title = (tip ? tip + ' · ' : '') + '点击立即重新检测 DeepSeek';
   }
-  updateDsStatus(ok, label);
+  const sub = document.querySelector('#view-chat .brand i');
+  if (sub) sub.textContent = '量化助手 · ' + label;
+  return label;
+}
+let aiProbeTimer = null;
+function stopProbe() { if (aiProbeTimer) { clearInterval(aiProbeTimer); aiProbeTimer = null; } }
+function scheduleProbe() { if (!aiProbeTimer) aiProbeTimer = setInterval(() => probeDeepseek(true), 60000); }
+
+/* 实测 DeepSeek 是否可用；恢复后立即解除熔断 */
+async function probeDeepseek(silent) {
+  const h = aiHealth.deepseek;
+  if (!dsKey()) { h.kind = 'auth'; h.reason = '未配置 Key'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); return false; }
+  try {
+    const res = await fetch(DS_BALANCE, { headers: { 'Authorization': 'Bearer ' + dsKey() } });
+    if (res.status === 401) { h.kind = 'auth'; h.reason = 'Key 无效'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); scheduleProbe(); return false; }
+    if (!res.ok) { h.kind = 'server'; h.reason = '服务异常'; h.failUntil = Date.now() + AI_KIND.server.cd; refreshAiBadge(); scheduleProbe(); return false; }
+    const j = await res.json().catch(() => null);
+    if (j && j.is_available === false) {
+      h.kind = 'balance'; h.reason = '余额不足'; h.failUntil = Date.now() + AI_KIND.balance.cd;
+      refreshAiBadge(); scheduleProbe();
+      if (!silent) toast('DeepSeek 余额不足，充入后会自动恢复');
+      return false;
+    }
+    const wasDown = h.tries > 0;
+    h.failUntil = 0; h.kind = ''; h.reason = ''; h.tries = 0; h.okAt = Date.now();
+    stopProbe(); refreshAiBadge();
+    if (!silent && wasDown) toast('DeepSeek 已恢复');
+    return true;
+  } catch (e) {
+    h.kind = 'network'; h.reason = '连不上'; h.failUntil = Date.now() + AI_KIND.network.cd;
+    refreshAiBadge(); scheduleProbe();
+    return false;
+  }
+}
+async function probeBackup() {
+  const h = aiHealth.backup;
+  try {
+    const r = await fetch('https://text.pollinations.ai/models');
+    if (r.ok) { h.failUntil = 0; h.kind = ''; h.reason = ''; h.tries = 0; h.okAt = Date.now(); }
+    else { h.kind = 'server'; h.reason = '服务异常'; h.failUntil = Date.now() + AI_KIND.server.cd; }
+  } catch (e) { h.kind = 'network'; h.reason = '连不上'; h.failUntil = Date.now() + AI_KIND.network.cd; }
+  refreshAiBadge();
+}
+
+/* 连接诊断：逐项实测，给出可读结论 */
+async function runAiDiag() {
+  const out = $('#dsDiagOut');
+  if (!out) return;
+  out.style.display = 'block';
+  out.textContent = '诊断中…';
+  const L = [], k = dsKey();
+  L.push('① Key：' + (k ? k.slice(0, 8) + '****' + k.slice(-4) + (k === DS_DEFAULT_KEY ? '（项目默认）' : '（自定义）') : '未配置'));
+  if (k) {
+    try {
+      const r = await fetch(DS_BALANCE, { headers: { 'Authorization': 'Bearer ' + k } });
+      if (r.status === 401) L.push('② 余额接口：Key 无效（401）');
+      else if (!r.ok) L.push('② 余额接口：HTTP ' + r.status);
+      else {
+        const j = await r.json();
+        const bi = (j.balance_infos && j.balance_infos[0]) || {};
+        L.push('② 余额接口：可用=' + (j.is_available ? '是' : '否') + '，总额=' + (bi.total_balance || '?') + ' ' + (bi.currency || ''));
+      }
+    } catch (e) { L.push('② 余额接口：连不上'); }
+    try {
+      const r = await fetch(DS_HOST + '/models', { headers: { 'Authorization': 'Bearer ' + k } });
+      if (!r.ok) L.push('③ 模型列表：HTTP ' + r.status);
+      else { const j = await r.json(); L.push('③ 模型列表：' + ((j.data || []).map(x => x.id).join('、') || '空')); }
+    } catch (e) { L.push('③ 模型列表：连不上'); }
+    const t0 = Date.now();
+    try {
+      const r = await fetch(DS_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + k }, body: JSON.stringify({ model: DS_MODELS[0], messages: [{ role: 'user', content: 'hi' }], max_tokens: 4 }) });
+      const txt = await r.text();
+      let m = ''; try { const j = JSON.parse(txt); m = (j.error && j.error.message) || ''; } catch (e) {}
+      L.push('④ 实际对话：HTTP ' + r.status + (m ? ' · ' + m : ' · 成功') + '（' + (Date.now() - t0) + 'ms）');
+    } catch (e) { L.push('④ 实际对话：连不上'); }
+  }
+  try {
+    const t0 = Date.now();
+    const r = await fetch('https://text.pollinations.ai/models');
+    L.push('⑤ 备用 AI：' + (r.ok ? '可用' : 'HTTP ' + r.status) + '（' + (Date.now() - t0) + 'ms）');
+  } catch (e) { L.push('⑤ 备用 AI：连不上'); }
+  await probeDeepseek(true);
+  await probeBackup();
+  const ds = aiHealth.deepseek;
+  L.push('');
+  L.push('结论：' + (ds.failUntil <= Date.now() ? 'DeepSeek 正常' : 'DeepSeek ' + ds.reason + '，当前由备用 AI 接管'));
+  out.textContent = L.join('\n');
 }
 function makeStreamBubble() {
   const wrap = document.createElement('div');
   wrap.className = 'bubble ai';
   return {
     el: wrap,
-    finish: (text, usage, channel) => {
+    finish: (text, usage, channel, ms) => {
       const sp = document.createElement('button');
       sp.className = 'speak'; sp.textContent = '🔊 朗读';
       sp.dataset.text = text;
@@ -1487,7 +1622,7 @@ function makeStreamBubble() {
         const tag = document.createElement('span');
         const c = channel.primary ? '#00c806' : '#0a84ff';
         tag.style.cssText = 'display:inline-block;margin-right:8px;font-size:10px;padding:2px 8px;border-radius:8px;color:' + c + ';background:' + (channel.primary ? 'rgba(0,200,6,0.08)' : 'rgba(10,132,255,0.08)');
-        tag.textContent = channel.name + (usage && usage.total_tokens ? ' · ' + usage.total_tokens + ' tokens' : '');
+        tag.textContent = channel.name + (usage && usage.total_tokens ? ' · ' + usage.total_tokens + ' tokens' : '') + (ms ? ' · ' + (ms / 1000).toFixed(1) + 's' : '');
         wrap.insertBefore(tag, sp);
       }
     }
@@ -1499,16 +1634,22 @@ async function sendMessage(text, opts) {
   if (!text) return;
   const empty = $('#emptyState');
   if (empty) empty.remove();
-  addMsg('user', text);
-  $('#chatInput').value = '';
+  if (!opts.retry) {
+    addMsg('user', text);
+    $('#chatInput').value = '';
+  }
   const typing = document.createElement('div');
   typing.className = 'typing';
   typing.innerHTML = '<i></i><i></i><i></i>';
   $('#msgs').appendChild(typing);
+  $('#msgs').scrollTop = $('#msgs').scrollHeight;
   if (opts.instant) { typing.remove(); addMsg('ai', aiReply(text).text); return; }
-  dsHist.push({ role: 'user', content: text });
-  if (dsHist.length > 14) dsHist = dsHist.slice(-14);
+  if (!opts.retry) {
+    dsHist.push({ role: 'user', content: text });
+    if (dsHist.length > 14) dsHist = dsHist.slice(-14);
+  }
   let bubble = null, acc = '';
+  const t0 = Date.now();
   try {
     bubble = makeStreamBubble();
     typing.remove();
@@ -1519,22 +1660,46 @@ async function sendMessage(text, opts) {
       bubble.el.textContent = acc;
       $('#msgs').scrollTop = $('#msgs').scrollHeight;
     }, (usage) => { lastUsage = usage; });
-    bubble.finish(acc, lastUsage, ch);
-    updateDsStatus(true, ch.name + ' 在线');
+    bubble.finish(acc, lastUsage, ch, Date.now() - t0);
+    refreshAiBadge();
     dsHist.push({ role: 'assistant', content: acc });
     if (dsHist.length > 14) dsHist = dsHist.slice(-14);
   } catch (e) {
     typing.remove();
-    const em = String(e && e.message || '');
+    const kind = (e && e.kind) || 'other';
+    const k = AI_KIND[kind] || AI_KIND.other;
     if (acc) {                                   /* 已经吐了字：保留内容，不降级不重发 */
-      bubble.finish(acc, null, null);
+      bubble.finish(acc, null, null, Date.now() - t0);
       dsHist.push({ role: 'assistant', content: acc });
       return;
     }
     if (bubble && bubble.el) bubble.el.remove();  /* 空气泡不留 */
     if (dsHist.length && dsHist[dsHist.length - 1].role === 'user') dsHist.pop();  /* 失败回滚，避免污染上下文 */
-    updateDsStatus(false, '云端 AI 不可用');
-    addMsg('ai', aiReply(text).text + '\n\n———\n云端 AI 通道暂时不可用（' + em.slice(0, 70) + '），以上由本地策略引擎回复。');
+    refreshAiBadge();
+    /* 失败气泡：本地引擎兜底 + 精确原因 + 重试按钮 */
+    const wrap = document.createElement('div');
+    wrap.className = 'bubble ai';
+    const body = document.createElement('div');
+    body.textContent = aiReply(text).text + '\n\n———\n云端 AI 没连上：' + k.label + '。以上由本地策略引擎回复。';
+    wrap.appendChild(body);
+    const row = document.createElement('div');
+    row.style.cssText = 'margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+    const rb = document.createElement('button');
+    rb.className = 'speak'; rb.textContent = '↻ 重试';
+    rb.onclick = () => { wrap.remove(); sendMessage(text, { retry: true }); };
+    const sb = document.createElement('button');
+    sb.className = 'speak'; sb.textContent = '🔊 朗读';
+    sb.onclick = () => speak(body.textContent);
+    row.appendChild(rb); row.appendChild(sb);
+    if (kind === 'balance') {
+      const hint = document.createElement('span');
+      hint.style.cssText = 'font-size:10px;color:var(--gray)';
+      hint.textContent = '充入余额后会自动恢复';
+      row.appendChild(hint);
+    }
+    wrap.appendChild(row);
+    $('#msgs').appendChild(wrap);
+    $('#msgs').scrollTop = $('#msgs').scrollHeight;
   }
 }
 /* ---------- 语音：朗读（豆包式音调） ---------- */
@@ -1938,6 +2103,8 @@ function bindEvents() {
   $('#dsGear').onclick = () => { $('#dsKeyInput').value = dsKey(); $('#dsModal').classList.add('on'); };
   $('#dsSave').onclick = () => { dsSetKey($('#dsKeyInput').value); $('#dsModal').classList.remove('on'); toast(dsKey() ? 'DeepSeek Key 已保存' : 'Key 已清空'); };
   $('#dsClose').onclick = () => $('#dsModal').classList.remove('on');
+  $('#dsStatus').onclick = () => { toast('正在重新检测 DeepSeek…'); probeDeepseek(false); };
+  $('#dsDiag').onclick = () => runAiDiag();
   $('#sendBtn').onclick = () => sendMessage($('#chatInput').value);
   $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(e.target.value); });
   bindChips();
@@ -2149,7 +2316,7 @@ function startTechBg() {
 
 /* ---------- DeepSeek 状态检测 ---------- */
 try { if (location.protocol === 'file:') { const tip = $('#fileTip'); if (tip) tip.style.display = 'block'; } } catch (e) {}
-pingDs();
+(async () => { await probeDeepseek(true); await probeBackup(); })();
 startTechBg();
 /* ---------- 自测（?test=1 时运行，验证功能有效性） ---------- */
 async function runSelftest() {
