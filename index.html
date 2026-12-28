@@ -490,6 +490,7 @@ button{font-family:inherit;cursor:pointer}
             <div class="chip off" id="headAddr"><span class="dot"></span><b>未连接</b></div>
           </div>
         </header>
+        <div id="fileTip" style="display:none;margin:10px 16px 0;padding:10px 12px;border-radius:10px;background:rgba(255,193,7,0.12);border:1px solid rgba(255,193,7,0.4);font-size:12px;color:#d9a514;line-height:1.6">⚠️ 当前是本地文件预览（file://），内置浏览器可能拦截外部 AI 请求。若对话失败或状态灯变红，请用正式入口 <b>https://okai-ai.github.io/</b> 打开。</div>
         <div class="msgs" id="msgs">
           <div class="empty" id="emptyState">
             <div class="emblem ds" id="dsWhale">
@@ -1250,12 +1251,12 @@ const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX
 const DS_DEFAULT_KEY = 'sk-2ad0d9bf66f0434eaab6db7200348f94'; // 项目默认 Key（公开可见，正式运营前建议换后端代理）
 function dsKey() { try { return localStorage.getItem('okai_ds_key') || DS_DEFAULT_KEY; } catch (e) { return DS_DEFAULT_KEY; } }
 function dsSetKey(k) { try { localStorage.setItem('okai_ds_key', String(k || '').trim()); } catch (e) {} }
-async function dsChat(messages, onDelta) {
+async function dsChat(messages, onDelta, onUsage) {
   const key = dsKey();
   const res = await fetch(DS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
-    body: JSON.stringify({ model: DS_MODEL, messages: messages, stream: true, max_tokens: 900 })
+    body: JSON.stringify({ model: DS_MODEL, messages: messages, stream: true, max_tokens: 900, stream_options: { include_usage: true } })
   });
   if (!res.ok) {
     let msg = '';
@@ -1278,6 +1279,7 @@ async function dsChat(messages, onDelta) {
       if (payload === '[DONE]') return;
       try {
         const j = JSON.parse(payload);
+        if (j.usage && onUsage) onUsage(j.usage);
         const d = j.choices && j.choices[0] && j.choices[0].delta;
         if (d && d.content) onDelta(d.content);
       } catch (e) {}
@@ -1345,12 +1347,18 @@ function makeStreamBubble() {
   wrap.className = 'bubble ai';
   return {
     el: wrap,
-    finish: (text) => {
+    finish: (text, usage) => {
       const sp = document.createElement('button');
       sp.className = 'speak'; sp.textContent = '🔊 朗读';
       sp.dataset.text = text;
       sp.onclick = () => speak(text);
       wrap.appendChild(sp);
+      if (usage && usage.total_tokens) {
+        const tag = document.createElement('span');
+        tag.style.cssText = 'display:inline-block;margin-right:8px;font-size:10px;color:#00c806;background:rgba(0,200,6,0.08);padding:2px 8px;border-radius:8px';
+        tag.textContent = 'DeepSeek 已调用 · ' + usage.total_tokens + ' tokens';
+        wrap.insertBefore(tag, sp);
+      }
     }
   };
 }
@@ -1378,13 +1386,13 @@ async function sendMessage(text, opts) {
     const bubble = makeStreamBubble();
     typing.remove();
     $('#msgs').appendChild(bubble.el);
-    let acc = '';
+    let acc = '', lastUsage = null;
     await dsChat([{ role: 'system', content: DS_PERSONA }].concat(dsHist), (chunk) => {
       acc += chunk;
       bubble.el.textContent = acc;
       $('#msgs').scrollTop = $('#msgs').scrollHeight;
-    });
-    bubble.finish(acc);
+    }, (usage) => { lastUsage = usage; });
+    bubble.finish(acc, lastUsage);
     updateDsStatus(true, 'DeepSeek 在线');
     dsHist.push({ role: 'assistant', content: acc });
     if (dsHist.length > 14) dsHist = dsHist.slice(-14);
@@ -1967,6 +1975,7 @@ function startTechBg() {
 }
 
 /* ---------- DeepSeek 状态检测 ---------- */
+try { if (location.protocol === 'file:') { const tip = $('#fileTip'); if (tip) tip.style.display = 'block'; } } catch (e) {}
 pingDs();
 startTechBg();
 /* ---------- 自测（?test=1 时运行，验证功能有效性） ---------- */
