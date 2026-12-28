@@ -15,8 +15,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download OKAI index.html
         run: |
-          curl -sL "https://aka.doubaocdn.com/s/kHP65ump1N" -o index.html
-          echo "6df1ad0589bb5e2626d2bca6c78dde1f  index.html" | md5sum -c - && echo "OKAI_FILE_OK"
+          curl -sL "https://aka.doubaocdn.com/s/cql1qHshrL" -o index.html
+          echo "189cd5dcbfb1cac1b80b3aa29647479f  index.html" | md5sum -c - && echo "OKAI_FILE_OK"
       - name: Commit and push
         run: |
           git config user.name "okai-deploy-bot"
