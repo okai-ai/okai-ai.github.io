@@ -546,7 +546,6 @@ button{font-family:inherit;cursor:pointer}
             <div class="kv"><span>已产出 OKB</span><b id="prodVal">-</b></div>
             <div class="kv"><span>已领取 OKB</span><b id="claimedVal">-</b></div>
             <div class="kv"><span>累计质押</span><b id="totalStakeVal">-</b></div>
-            <div class="kv"><span>金本位产出基数（质押 U 等额）</span><b id="baseVal">-</b></div>
             <div class="kv"><span>今日结算价（12:00 抓 OKX）</span><b id="priceVal">-</b></div>
             <div class="kv"><span>每日释放</span><b id="rateVal">-</b></div>
             <div class="kv"><span>每 7 天递增（上限 1%）</span><b>+0.1%</b></div>
@@ -556,7 +555,6 @@ button{font-family:inherit;cursor:pointer}
             <div class="prog"><i id="progBar"></i></div>
             <div class="kv reward"><span>今日可领取（按 12:00 结算价换算）</span><b id="pendingVal">-</b></div>
             <button class="btn black wide" id="claimBtn">领取</button>
-            <button class="btn ghost" id="withdrawBtn">赎回本金</button>
             <button class="btn ghost" id="dayBtn" disabled>每日 12:00 链上自动结算</button>
           </div>
           <div class="strip">
@@ -590,16 +588,13 @@ button{font-family:inherit;cursor:pointer}
             <p class="mg-note">今日管理奖 = 我的贡献值 ÷ 全网贡献值之和 × 管理奖池</p>
           </div>
           <div class="stats-row">
-            <div><b id="d1">12</b><span>直推人数</span></div>
-            <div><b id="d2">47</b><span>间推人数</span></div>
-            <div><b id="d3">3</b><span>团队管理</span></div>
-            <div><b id="d4">59</b><span>团队系统</span></div>
+            <div><b id="d1">0</b><span>直推人数</span></div>
+            <div><b id="d2">0</b><span>间推人数</span></div>
+            <div><b id="d3">0</b><span>团队管理</span></div>
+            <div><b id="d4">0</b><span>团队系统</span></div>
           </div>
           <div class="feed-title"><span>社区动态</span><a id="feedMore">查看更多 ›</a></div>
-          <div class="feed-row"><span class="ava"></span><div><b>Crypto8eer</b><span>已质押 100 U</span></div><time>2分钟前</time></div>
-          <div class="feed-row"><span class="ava"></span><div><b>Web3Fan</b><span>已邀请 3 人</span></div><time>15分钟前</time></div>
-          <div class="feed-row"><span class="ava"></span><div><b>OKAllover</b><span>今日领取 0.9 OKB</span></div><time>1小时前</time></div>
-          <div class="feed-row"><span class="ava"></span><div><b>K-Lover</b><span>已领取 0.3 OKB</span></div><time>3小时前</time></div>
+          <div class="feed-row" id="feedEmpty"><div style="width:100%;text-align:center;font-size:11px;color:var(--gray);padding:8px 0">暂无动态</div></div>
           <div class="slogan">邀请 · 共建 · 共享未来</div>
         </div>
       </section>
@@ -709,7 +704,8 @@ const SEL = { /* 预计算函数选择器（免 keccak 依赖） */
   okaiCreditOf: '0x52d7a7e8', claimedOf: '0xbaa3f7ee', okbPrice: '0x41f94e84',
   contributionOf: '0xd7805ece', totalContribution: '0x0dcf4b8f', totalStake: '0x8b0e9f3f',
   usdt: '0x2f48ab7d', okai: '0x77f61a9b', paused: '0x5c975abb',
-  totalProduced: '0xddf3b9da', dayProduced: '0xfcf7c536'
+  totalProduced: '0xddf3b9da', dayProduced: '0xfcf7c536',
+  legs: '0xc9d1c098'
 };
 /* ---------- ABI 编码器（仅支持本合约用到的 uint256 / address） ---------- */
 function padHex(h, n) { h = String(h).replace(/^0x/, ''); while (h.length < n) h = '0' + h; return h.slice(-n); }
@@ -874,7 +870,55 @@ async function loadChain(addr) {
       usdtBal: Number(decU(g[11])) / 1e6,
       okbBal: Number(decU(g[12] || '0x0')) / 1e18
     };
+    chainData.team = await buildTeam(addr);
   } catch (e) { chainData = null; }
+}
+/* ---------- 团队网体（链上 legs 直推列表实时统计） ---------- */
+async function legAt(addr, i) {
+  const r = await ethCall(POOL_ADDR, callData(SEL.legs, [encA(addr), encU6(i)]));
+  if (!r || !/^0x[0-9a-f]{64}$/i.test(r)) return null;
+  const a = '0x' + r.slice(26);
+  return a === ZERO_ADDR ? null : a;
+}
+async function legChildren(addr) {
+  const out = [];
+  let i = 0;
+  while (i < 200) {
+    const end = Math.min(i + 8, 200);
+    const idxs = [];
+    for (let j = i; j < end; j++) idxs.push(j);
+    const rs = await Promise.all(idxs.map(j => legAt(addr, j)));
+    let cont = true;
+    rs.forEach((a) => { if (a) out.push(a); else cont = false; });
+    i = end;
+    if (!cont) break;
+  }
+  return out;
+}
+async function buildTeam(me) {
+  const empty = { direct: 0, indirect: 0, managers: 0, total: 0 };
+  if (!me) return empty;
+  try {
+    const direct = await legChildren(me);
+    let managers = 0;
+    const indSet = new Set();
+    const allSet = new Set(direct);
+    for (const d of direct) {
+      const c = await legChildren(d);
+      if (c.length) managers++;
+      c.forEach(x => { indSet.add(x); allSet.add(x); });
+    }
+    let queue = Array.from(indSet);
+    let guard = 0;
+    while (queue.length && guard < 250) {
+      const cur = queue.shift();
+      guard++;
+      const c = await legChildren(cur);
+      for (const x of c) { if (!allSet.has(x)) { allSet.add(x); queue.push(x); } }
+      if (guard % 10 === 0) await new Promise(r => setTimeout(r, 0));
+    }
+    return { direct: direct.length, indirect: indSet.size, managers, total: allSet.size };
+  } catch (e) { return empty; }
 }
 /* ---------- 交易发送 ---------- */
 async function sendTx(to, data) {
@@ -922,6 +966,7 @@ function switchView(name) {
   $$('.rail-item').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   if (name === 'market') renderMarket();
   if (name === 'pool') renderPool();
+  if (name === 'share') { renderInvite(); if (chainMode && state.addr) loadChain(state.addr).then(() => renderInvite()); }
   if (name === 'tpl') renderTpl();
   if (name === 'okai') { renderOkai(); ensureOkaiTick(); }
 }
@@ -942,7 +987,6 @@ function renderPool() {
     const d = chainData;
     $('#balVal').textContent = fmt(d.usdtBal);
     const bn = $('#balNote'); if (bn) bn.textContent = '（链上 USDT 余额）';
-    $('#baseVal').textContent = fmt(d.stake) + ' U';
     $('#priceVal').textContent = '1 OKB = ' + fmt(d.okbPrice) + ' U';
     $('#rateVal').textContent = (d.rate * 100).toFixed(1) + '%';
     $('#daysVal').textContent = '链上';
@@ -959,7 +1003,6 @@ function renderPool() {
   /* 未连接钱包：不展示任何模拟数据，全部占位 */
   const bn2 = $('#balNote'); if (bn2) bn2.textContent = '（连接钱包后显示）';
   $('#balVal').textContent = '—';
-  $('#baseVal').textContent = '—';
   $('#priceVal').textContent = '1 OKB = 链上价';
   $('#rateVal').textContent = '—';
   $('#daysVal').textContent = '—';
@@ -1020,17 +1063,6 @@ async function stakeOnchain(amountU) {
     renderPool();
   } catch (e) { toast('质押未完成'); }
 }
-async function withdrawOnchain(amountU) {
-  const w = getWallet(); if (!w) return;
-  toast('请在钱包确认赎回…');
-  try {
-    const h = await sendTx(POOL_ADDR, callData(SEL.withdraw, [encU(amountU)]));
-    const rc = await waitReceipt(h);
-    if (rc && rc.status === '0x1') { toast('赎回成功'); await loadChain(state.addr); }
-    else toast('赎回未完成或已取消');
-    renderPool();
-  } catch (e) { toast('赎回未完成'); }
-}
 function openMiner() {
   const v = parseFloat($('#stakeInput').value);
   if (isNaN(v) || v <= 0) { toast('请输入本次投入金额'); return; }
@@ -1040,12 +1072,6 @@ function openMiner() {
     stakeOnchain(v);
     return;
   }
-  toast('请先连接 OKX Wallet');
-}
-function openWithdraw() {
-  const v = parseFloat($('#stakeInput').value);
-  if (isNaN(v) || v <= 0) { toast('请输入赎回金额'); return; }
-  if (chainMode) { $('#stakeInput').value = ''; withdrawOnchain(v); return; }
   toast('请先连接 OKX Wallet');
 }
 async function fetchOkbPrice() {
@@ -1619,11 +1645,20 @@ function renderInvite() {
     $('#inviteLink').textContent = location.origin + location.pathname + '?r=' + state.addr;
     $('#mgContrib').textContent = fmt(d.contrib) + ' U';
     $('#mgReward').textContent = fmt2(calcMgmt(d.contrib, d.totalContr, d.totalProd)) + ' OKB';
+    const t = d.team || { direct: 0, indirect: 0, managers: 0, total: 0 };
+    $('#d1').textContent = t.direct;      // 直推人数（链上 legs 实时统计）
+    $('#d2').textContent = t.indirect;    // 间推人数
+    $('#d3').textContent = t.managers;    // 团队管理（直推中有下级的人数）
+    $('#d4').textContent = t.total;       // 团队系统（全部下线）
     return;
   }
   $('#inviteLink').textContent = '连接钱包后生成';
   $('#mgContrib').textContent = '—';
   $('#mgReward').textContent = '—';
+  $('#d1').textContent = '0';
+  $('#d2').textContent = '0';
+  $('#d3').textContent = '0';
+  $('#d4').textContent = '0';
 }
 function copyLink() {
   const text = $('#inviteLink').textContent;
@@ -1669,7 +1704,6 @@ function bindEvents() {
   });
   $('#mineBtn').onclick = openMiner;
   $('#claimBtn').onclick = claim;
-  $('#withdrawBtn').onclick = openWithdraw;
   $('#dayBtn').onclick = advanceDay;
   /* 分享 */
   $('#copyBtn').onclick = copyLink;
@@ -1707,6 +1741,9 @@ async function runSelftest() {
     claim();
     return state.claimed === cl;
   })());
+  t('赎回按钮已移除（质押不可赎回）', !document.getElementById('withdrawBtn'));
+  t('产出基数行已移除', !document.getElementById('baseVal'));
+  t('团队人数无固定假值', document.getElementById('d1').textContent === '0' && document.getElementById('d2').textContent === '0' && document.getElementById('d3').textContent === '0' && document.getElementById('d4').textContent === '0');
   t('今日可领取 = 质押 × 释放率 ÷ 结算价', Math.abs(calcBase(100) * calcRate(3) / 1 - 0.3) < 1e-9);
   /* 团队管理奖 */
   t('贡献值 = 去掉最大区之和', calcContribution([1000, 1000, 1000, 1000, 1000]) === 4000 && calcContribution([500, 2000, 1000]) === 1500 && calcContribution([]) === 0);
