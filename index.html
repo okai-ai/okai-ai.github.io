@@ -545,6 +545,7 @@ button{font-family:inherit;cursor:pointer}
           <p class="balance">可用余额 <b id="balVal">—</b> USDT<span id="balNote"></span></p>
           <div class="card">
             <div class="row-title">质押 USDT，开启算力挖矿（可多笔追加）</div>
+            <div id="aaTip" style="display:none;margin:10px 0;padding:10px 12px;background:rgba(255,193,7,.12);border:1px solid rgba(255,193,7,.5);border-radius:10px;font-size:12.5px;line-height:1.6;color:#ffcf5a;">⚠️ 检测到当前连接的是智能账户（AA 钱包），OKX 对其执行 DApp 合约操作会失败（提示「第三方合约执行失败」）。请在 OKX 钱包内切换到<b>普通账户</b>再连接质押。</div>
             <div class="input-wrap"><span>USDT</span><input id="stakeInput" type="number" min="0" step="1" inputmode="decimal" placeholder="本次投入金额"/></div>
             <div class="pct-row">
               <button data-pct="25">25%</button>
@@ -793,6 +794,16 @@ function randHex(len) {
 function shortAddr(a) { return a ? a.slice(0, 6) + '…' + a.slice(-4) : ''; }
 
 /* ---------- 钱包连接（OKX Wallet） ---------- */
+let aaWallet = false; /* 智能账户（AA 合约钱包）标记：OKX 对其执行 DApp 合约操作会失败 */
+async function checkAA(addr) {
+  if (!addr) { aaWallet = false; return; }
+  try {
+    const code = await rpcCall('eth_getCode', [addr, 'latest'], 5000);
+    aaWallet = !!(code && code !== '0x');
+  } catch (e) { aaWallet = false; }
+  const tip = $('#aaTip');
+  if (tip) tip.style.display = aaWallet ? 'block' : 'none';
+}
 function openWalletModal() { $('#walletModal').classList.add('on'); }
 function closeWalletModal() { $('#walletModal').classList.remove('on'); }
 function connectWallet(provider, instant) {
@@ -830,6 +841,7 @@ function connectWallet(provider, instant) {
         renderWallet(); renderInvite();
         toast('已连接 X Layer · ' + shortAddr(state.addr));
         await loadChain(state.addr);
+        checkAA(state.addr);
         renderPool(); renderOkai(); renderInvite();
       } catch (e) {
         $$('.wallet-row').forEach(r => r.classList.remove('loading'));
@@ -1130,6 +1142,7 @@ async function stakeOnchain(amountU) {
 }
 function openMiner() {
   if (!state.addr || !chainMode) { toast('请先连接钱包'); openWalletModal(); return; }
+  if (aaWallet) { toast('检测到智能账户（AA 钱包），请在 OKX 钱包切换普通账户后再质押'); return; }
   const v = parseFloat($('#stakeInput').value);
   if (isNaN(v) || v <= 0) { toast('请输入本次投入金额'); return; }
   if (chainData && v > chainData.usdtBal) { toast('USDT 余额不足'); return; }
@@ -2171,10 +2184,11 @@ function init() {
           localStorage.setItem('okai_addr', state.addr);
           chainMode = true;
           renderWallet(); renderInvite();
-          loadChain(state.addr).then(() => { renderPool(); renderOkai(); renderInvite(); });
+          loadChain(state.addr).then(() => { checkAA(state.addr); renderPool(); renderOkai(); renderInvite(); });
           toast('钱包已连接 X Layer · ' + shortAddr(state.addr));
         } else {
           state.addr = null; chainMode = false; chainData = null;
+          aaWallet = false; const tip = $('#aaTip'); if (tip) tip.style.display = 'none';
           localStorage.removeItem('okai_addr');
           renderWallet(); renderInvite(); renderPool();
         }
@@ -2205,6 +2219,7 @@ function init() {
           chainMode = true;
           renderWallet(); renderInvite();
           await loadChain(state.addr);
+          checkAA(state.addr);
           renderPool(); renderOkai(); renderInvite();
         } else {
           state.addr = null; localStorage.removeItem('okai_addr');
