@@ -1089,20 +1089,27 @@ async function stakeOnchain(amountU) {
   const raw = BigInt(Math.round(amountU * 1e6));
   try {
     const a = encA(state.addr);
-    /* 授权额度快查：2.5 秒查不到就直接弹授权窗，不干等 */
+    /* 授权额度快查：2.5 秒查不到就查本地缓存，不再干等 */
     let alwHex = await rpcCall('eth_call', [{ to: USDT0_ADDR, data: callData(SEL.allowance, [a, encA(POOL_ADDR)]) }, 'latest'], 2500);
-    let alw = alwHex ? decU(alwHex) : 0n;
+    let alw = alwHex ? decU(alwHex) : null;
+    if (alw === null) {
+      /* 链上查询失败：用本地已授权额度兜底（授权成功后前端会记录） */
+      const cached = parseFloat(localStorage.getItem('okai_allowance_' + state.addr) || '0');
+      alw = cached > 0 ? BigInt(Math.round(cached * 1e6)) : 0n;
+    }
     if (alw < raw) {
-      toast('请在钱包确认 USDT 授权（一次性授权，以后不再弹）…');
-      const h = await sendTx(USDT0_ADDR, callData(SEL.approve, [encA(POOL_ADDR), MAX_U256]));
+      /* 按本次金额精确授权：不弹无限额度，避免触发钱包风控拦截 */
+      toast('请在钱包确认 USDT 授权（本次金额）…');
+      const h = await sendTx(USDT0_ADDR, callData(SEL.approve, [encA(POOL_ADDR), encU6(raw)]));
       const rc = await waitReceipt(h);
       if (rc && rc.status !== '0x1') { toast('USDT 授权失败，请重试'); return; }
       if (!rc) {
         /* 收据没查到不一定是失败：回查 allowance 确认，避免已授权成功还重复弹 */
         const alw2 = await rpcCall('eth_call', [{ to: USDT0_ADDR, data: callData(SEL.allowance, [a, encA(POOL_ADDR)]) }, 'latest'], 2500);
-        alw = alw2 ? decU(alw2) : 0n;
-        if (alw < raw) { toast('USDT 授权未确认，请稍后重试'); return; }
+        alw = alw2 ? decU(alw2) : null;
+        if (alw === null || alw < raw) { toast('USDT 授权未确认，请稍后重试'); return; }
       }
+      localStorage.setItem('okai_allowance_' + state.addr, String(amountU));
     }
     const ref = refFromUrl() || ZERO_ADDR;
     toast('请在钱包确认质押…');
@@ -1883,7 +1890,9 @@ function startTechBg() {
   function fit() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     const r = cv.parentElement.getBoundingClientRect();
-    W = r.width; H = r.height;
+    const nw = Math.max(0, r.width || 0), nh = Math.max(0, r.height || 0);
+    if (Math.abs(nw - W) < 0.5 && Math.abs(nh - H) < 0.5) return;
+    W = nw; H = nh;
     cv.width = W * dpr; cv.height = H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
@@ -1910,7 +1919,8 @@ function startTechBg() {
 
   let t0 = performance.now();
   function tick(now) {
-    if (!document.getElementById('screen-home').classList.contains('on')) { raf = requestAnimationFrame(tick); return; }
+    fit(); /* 每帧自适应：首页显示前容器高度可能为 0，一旦有尺寸立即开始绘制 */
+    if (!document.getElementById('screen-home').classList.contains('on') || W <= 0 || H <= 0) { raf = requestAnimationFrame(tick); return; }
     const t = (now - t0) / 1000;
     ctx.clearRect(0, 0, W, H);
 
@@ -1919,8 +1929,8 @@ function startTechBg() {
 
     /* 1. 深空底色（顶部微亮） */
     let g = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.8);
-    g.addColorStop(0, 'rgba(26,32,44,.50)');
-    g.addColorStop(0.5, 'rgba(10,14,22,.22)');
+    g.addColorStop(0, 'rgba(26,32,44,.62)');
+    g.addColorStop(0.5, 'rgba(12,16,26,.30)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, decH);
@@ -1982,11 +1992,11 @@ function startTechBg() {
       }
       ctx.restore();
     }
-    wire(R * 1.28, R * 1.28, 14, 0.30, 0, 0.12, 0.16, 7);
-    wire(R * 1.28, R * 1.28, 14, -0.22, 2.1, -0.35, 0.10, 0);
+    wire(R * 1.28, R * 1.28, 14, 0.30, 0, 0.12, 0.30, 7);
+    wire(R * 1.28, R * 1.28, 14, -0.22, 2.1, -0.35, 0.22, 0);
     /* 轨道环 + 环绕光点 */
     ctx.save(); ctx.translate(cx, cy); ctx.rotate(0.12); ctx.scale(1, 0.34);
-    ctx.strokeStyle = 'rgba(255,255,255,.22)'; ctx.lineWidth = 0.9;
+    ctx.strokeStyle = 'rgba(255,255,255,.38)'; ctx.lineWidth = 0.9;
     ctx.beginPath(); ctx.arc(0, 0, R * 0.78, 0, 6.283); ctx.stroke();
     const oa = t * 0.9;
     ctx.fillStyle = 'rgba(0,200,6,.95)';
@@ -2035,14 +2045,16 @@ function startTechBg() {
       ctx.fillText(r.flip ? '1' : '0', x, y);
     }
 
-    /* 8. 顶部渐变收尾 + 缓慢扫描线（仅装饰区） */
-    const sy = (t * 16) % decH;
-    const lg = ctx.createLinearGradient(0, sy - 30, 0, sy + 30);
-    lg.addColorStop(0, 'rgba(255,255,255,0)');
-    lg.addColorStop(0.5, 'rgba(255,255,255,.06)');
-    lg.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = lg;
-    ctx.fillRect(0, sy - 30, W, 60);
+    /* 8. 顶部渐变收尾 + 缓慢扫描线（仅装饰区，decH 为 0 时跳过防 NaN） */
+    if (decH > 0) {
+      const sy = (t * 16) % decH;
+      const lg = ctx.createLinearGradient(0, sy - 30, 0, sy + 30);
+      lg.addColorStop(0, 'rgba(255,255,255,0)');
+      lg.addColorStop(0.5, 'rgba(255,255,255,.07)');
+      lg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = lg;
+      ctx.fillRect(0, sy - 30, W, 60);
+    }
 
     raf = requestAnimationFrame(tick);
   }
