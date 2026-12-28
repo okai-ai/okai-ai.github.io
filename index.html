@@ -1467,7 +1467,12 @@ async function sendMessage(text, opts) {
     if (dsHist.length > 14) dsHist = dsHist.slice(-14);
   } catch (e) {
     typing.remove();
-    addMsg('ai', '⚠️ DeepSeek 请求失败：' + e.message + '。\n\n可能原因：① 当前环境拦截了外部请求（本地文件预览时常见，请用线上版打开）；② Key 额度用尽；③ 网络问题。\n\n重试一次或点右上角 ⚙ 检查 Key。');
+    const em = String(e && e.message || '');
+    if (/insufficient/i.test(em)) {
+      addMsg('ai', '⚠️ DeepSeek 账户余额不足（API 欠费）。\n\n到 platform.deepseek.com 登录充值，充完回来直接继续对话，无需改任何代码。');
+    } else {
+      addMsg('ai', '⚠️ DeepSeek 请求失败：' + em + '。\n\n可能原因：① 当前环境拦截了外部请求（本地文件预览时常见，请用线上版打开）；② Key 额度用尽；③ 网络问题。\n\n重试一次或点右上角 ⚙ 检查 Key。');
+    }
     updateDsStatus(false, 'DeepSeek 连接失败');
   }
 }
