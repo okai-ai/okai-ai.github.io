@@ -1392,8 +1392,17 @@ const DS_URL = DS_HOST + '/chat/completions';
 const DS_BALANCE = DS_HOST + '/user/balance';
 const DS_MODELS = ['deepseek-flash', 'deepseek-v4-pro']; /* 主力模型下线时自动降级到下一个 */
 const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX 基金会的 AI 量化与算力矿池平台（X Layer 链，chainId 196）。你的能力：①量化策略参数设计（马丁/网格/利弗莫尔等战法，含开仓、加仓、止盈、止损条件，匹配 OKX 内置量化参数）；②行情分析（BTC/ETH/SOL/OKB 实时价格与当日建议）；③平台规则讲解（质押 USDT 挖 OKB：金本位 1:1，基础释放率 0.3%/天、每 7 天 +0.1%、最高 1%、每天 0:00 链上结算；直推 5%、间推 5%、团队管理奖 35% 池；OKAI 通证总量 1 亿枚、每日通缩燃烧）。回答要求：中文、口语化短句、先结论后解释、可直接执行，不堆砌表格。';
-const DS_DEFAULT_KEY = 'sk-2ad0d9bf66f0434eaab6db7200348f94'; // 项目默认 Key（公开可见，正式运营前建议换后端代理）
-function dsKey() { try { const k = localStorage.getItem('okai_ds_key'); return k === null ? DS_DEFAULT_KEY : k.trim(); } catch (e) { return DS_DEFAULT_KEY; } }
+const DS_OLD_KEY = 'sk-2ad0d9bf66f0434eaab6db7200348f94';   // 已作废的旧 Key，用于自动升级
+const DS_DEFAULT_KEY = 'sk-11725dd1a9724952b674ef1d92f5b37e'; // 项目默认 Key（公开可见，正式运营前建议换后端代理）
+function dsKey() {
+  try {
+    let k = localStorage.getItem('okai_ds_key');
+    if (k === null) return DS_DEFAULT_KEY;
+    k = k.trim();
+    if (k === DS_OLD_KEY) { dsSetKey(DS_DEFAULT_KEY); return DS_DEFAULT_KEY; }  /* 浏览器里存的还是旧 Key 时自动换新 */
+    return k;
+  } catch (e) { return DS_DEFAULT_KEY; }
+}
 function dsSetKey(k) { try { localStorage.setItem('okai_ds_key', String(k || '').trim()); } catch (e) {} }
 /* 备用通道默认关闭。只有用户主动开启才会走别的模型，避免拿备用 AI 冒充 DeepSeek */
 function backupEnabled() { try { return localStorage.getItem('okai_ai_backup') === '1'; } catch (e) { return false; } }
