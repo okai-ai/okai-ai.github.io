@@ -591,6 +591,16 @@ button{font-family:inherit;cursor:pointer}
             <button class="btn black wide" id="claimRefBtn" style="margin-top:12px">领取动态奖励</button>
             <p class="mg-note">每日 0 点按 OKX 实时 OKB 价折算入账</p>
           </div>
+          <div class="card mg-card share-card">
+            <div class="row-title">分享收益<span class="mg-tag">团队管理奖 · 35% 池</span></div>
+            <p class="mg-rule">按你的贡献值占全网比例，分每日管理奖池</p>
+            <div class="mg-grid">
+              <div><span>已产生分享收益</span><b class="okx" id="shareYield" style="white-space:nowrap;font-size:16px">—</b></div>
+              <div><span>我的贡献值</span><b id="shareContrib">—</b></div>
+            </div>
+            <button class="btn black wide" id="claimShareBtn" style="margin-top:12px">领取分享收益</button>
+            <p class="mg-note" id="shareNote">每天可领一次 · 贡献值为 0 时没有分享收益</p>
+          </div>
           <div class="invite-cards">
             <div class="inv-card black"><span>直推奖励</span><b>5%</b><i>直推好友收益的 5%</i></div>
             <div class="inv-card"><span>间推奖励</span><b>10%</b><i>扣直推 5% · 净得 5%</i></div>
@@ -601,14 +611,10 @@ button{font-family:inherit;cursor:pointer}
             <button id="copyBtn">复制链接</button>
           </div>
           <div class="card mg-card">
-            <div class="row-title">团队管理奖<span class="mg-tag">小区业绩 · 加权分红</span></div>
+            <div class="row-title">贡献值规则<span class="mg-tag">小区业绩 · 加权分红</span></div>
             <p class="mg-rule">贡献值 = 去掉你最大的一个直推区，其余所有小区质押总额之和</p>
             <p class="mg-ex">举例：直推 5 人各质押 1,000 U → 去掉最大区 1,000 → 贡献值 = 4,000 U</p>
-            <div class="mg-grid">
-              <div><span>我的贡献值</span><b id="mgContrib">4,000 U</b></div>
-              <div><span>今日管理奖</span><b class="okx" id="mgReward">9.33 OKB</b></div>
-            </div>
-            <p class="mg-note">今日管理奖 = 我的贡献值 ÷ 全网贡献值之和 × 管理奖池</p>
+            <p class="mg-note">分享收益 = 我的贡献值 ÷ 全网贡献值之和 × 管理奖池，金额显示在上方「分享收益」</p>
           </div>
           <div class="stats-row">
             <div><b id="d1">0</b><span>直推人数</span></div>
@@ -1130,6 +1136,20 @@ async function claimRefOnchain() {
     const h = await sendTx(POOL_ADDR, SEL.claimRef);
     const rc = await waitReceipt(h);
     if (rc && rc.status === '0x1') { toast('动态奖励领取成功'); await loadChain(state.addr); renderInvite(); }
+    else toast('领取未完成或已取消');
+  } catch (e) { toast('领取未完成'); }
+}
+async function claimShareOnchain() {
+  const w = getWallet(); if (!w) return;
+  const d = chainData;
+  if (!d || !(d.contrib > 0)) { toast('贡献值为 0，暂时没有分享收益'); return; }
+  const amt = d.totalContr > 0 ? (d.mgmtPool || 0) * d.contrib / d.totalContr : 0;
+  if (!(amt > 0)) { toast('奖池还没有可分的分享收益'); return; }
+  toast('请在钱包确认领取分享收益…');
+  try {
+    const h = await sendTx(POOL_ADDR, SEL.claimMgmt);
+    const rc = await waitReceipt(h);
+    if (rc && rc.status === '0x1') { toast('分享收益领取成功'); await loadChain(state.addr); renderInvite(); }
     else toast('领取未完成或已取消');
   } catch (e) { toast('领取未完成'); }
 }
@@ -2138,8 +2158,14 @@ function renderInvite() {
     const d = chainData;
     $('#refPending').textContent = fmtOkb(d.refPending || 0) + ' OKB';
     $('#refClaimed').textContent = fmtOkb(d.refClaimed || 0) + ' OKB';
-    $('#mgContrib').textContent = fmt(d.contrib) + ' U';
-    $('#mgReward').textContent = fmt2(calcMgmt(d.contrib, d.totalContr, d.totalProd)) + ' OKB';
+    /* 分享收益 = 链上管理奖池 × 我的贡献值占比（与合约 claimMgmt 同一口径） */
+    const shareAmt = d.totalContr > 0 ? (d.mgmtPool || 0) * d.contrib / d.totalContr : 0;
+    $('#shareYield').textContent = fmtOkb(shareAmt) + ' OKB';
+    $('#shareContrib').textContent = fmt(d.contrib) + ' U';
+    $('#shareNote').textContent = d.contrib > 0
+      ? '每天可领一次 · 金额随奖池累积'
+      : '贡献值为 0：需要至少 2 个直推区才有分享收益';
+
     const t = d.team || { direct: 0, indirect: 0, managers: 0, total: 0 };
     $('#d1').textContent = t.direct;      // 直推人数（链上 legs 实时统计）
     $('#d2').textContent = t.indirect;    // 间推人数
@@ -2147,8 +2173,6 @@ function renderInvite() {
     $('#d4').textContent = t.total;       // 团队系统（全部下线）
     return;
   }
-  $('#mgContrib').textContent = '—';
-  $('#mgReward').textContent = '—';
   $('#d1').textContent = '0';
   $('#d2').textContent = '0';
   $('#d3').textContent = '0';
@@ -2207,6 +2231,7 @@ function bindEvents() {
   });
   $('#mineBtn').onclick = openMiner;
   $('#claimBtn').onclick = claim;
+  $('#claimShareBtn').onclick = function () { if (chainMode) claimShareOnchain(); else { toast('请先连接钱包'); openWalletModal(); } };
   $('#claimRefBtn').onclick = function () { if (chainMode) claimRefOnchain(); else { toast('请先连接钱包'); openWalletModal(); } };
   $('#dayBtn').onclick = advanceDay;
   /* 分享 */
