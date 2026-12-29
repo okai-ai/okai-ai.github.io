@@ -9,6 +9,7 @@ const RPCS = ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com', 'https://x
 const LOW_BAL = 0.05; // 奖池低于该值告警（OKB）
 
 const KEY = process.env.OKAI_KEEPER_KEY;
+const DRY = process.env.DRY_RUN === '1'; // 演练模式：只抓价和体检，不发交易
 if (!KEY) { console.error('缺少 OKAI_KEEPER_KEY'); process.exit(1); }
 
 const poolIface = new ethers.Interface([
@@ -58,6 +59,12 @@ for (const rpc of RPCS) {
     if (bal < ethers.parseEther('0.0005')) {
       console.error(`部署钱包 OKB 不足：${ethers.formatEther(bal)}`);
       process.exit(1);
+    }
+
+    if (DRY) {
+      console.log('演练模式：跳过发送 dailySettle');
+      console.log(`奖池 OKB 余额：${parseFloat(ethers.formatEther(await provider.getBalance(POOL)))}`);
+      process.exit(0);
     }
 
     const tx = await pool.dailySettle(price);
