@@ -154,9 +154,9 @@ button{font-family:inherit;cursor:pointer}
 
 /* ===== AI 对话 ===== */
 .chat-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line);flex:0 0 auto}
-.chat-head .brand b{display:block;font-size:15px}
+.chat-head .brand b{display:block;font-size:15px;white-space:nowrap}
+.chat-head .brand i{white-space:nowrap}
 .chat-head .brand i{font-style:normal;font-size:11px;color:var(--gray)}
-.chat-head .brand i::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--up);margin-right:4px}
 .msgs{flex:1;overflow-y:auto;padding:18px 14px 8px;display:flex;flex-direction:column;gap:12px;position:relative}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:10px 20px 30px}
 .empty h2{font-size:17px;margin:18px 0 6px;letter-spacing:.5px}
@@ -487,10 +487,10 @@ button{font-family:inherit;cursor:pointer}
       <!-- ===== 视图：AI 对话 ===== -->
       <section class="view on" id="view-chat">
         <header class="chat-head">
-          <div class="brand"><span class="logo sm">OKAI</span><div><b>OKAI</b><i>量化助手 · DeepSeek 在线</i></div></div>
+          <div class="brand"><span class="logo sm">OKAI</span><div><b>OKAI</b><i>量化助手</i></div></div>
           <div class="head-right">
-            <span class="chip" id="dsStatus" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--gray);margin-right:8px;cursor:pointer" title="点击立即重新检测 DeepSeek 连接"><span class="dot" style="background:#888"></span><b>DeepSeek 检测中</b></span>
-            <button class="gear" id="dsGear" title="设置 DeepSeek API Key" style="background:none;border:none;font-size:20px;cursor:pointer">⚙</button>
+            <span class="chip" id="dsKeyChip" style="display:inline-flex;align-items:center;font-size:11px;color:var(--gray);margin-right:6px;cursor:pointer;white-space:nowrap" title="点击更换 API Key">API <b id="dsKeyShow" style="margin-left:4px;font-weight:600">—</b></span>
+            <span class="chip" id="dsStatus" style="display:inline-flex;align-items:center;font-size:11px;color:var(--gray);cursor:pointer;white-space:nowrap" title="点击重新检测连接"><b>待接通</b></span>
             <div class="chip off" id="headAddr"><span class="dot"></span><b>未连接</b></div>
           </div>
         </header>
@@ -1388,20 +1388,17 @@ function ensureOkaiTick() { if (okaiTimer) return; okaiTimer = setInterval(okaiT
 
 /* ---------- AI 对话：DeepSeek 主通道 + 备用 AI + 本地兜底 ---------- */
 const DS_HOST = 'https://api.deepseek.com';
-const DS_URL = DS_HOST + '/chat/completions';
-const DS_BALANCE = DS_HOST + '/user/balance';
+/* 中转服务地址：Key 存在服务端，前端不再内置任何 Key。留空则退回用户自填 Key 直连 */
+const DS_PROXY = '';
+const DS_URL = DS_PROXY ? DS_PROXY + '/chat/completions' : DS_HOST + '/chat/completions';
+const DS_BALANCE = DS_PROXY ? DS_PROXY + '/balance' : DS_HOST + '/user/balance';
+function dsAuthHeaders() { return DS_PROXY ? {} : { 'Authorization': 'Bearer ' + dsKey() }; }
 const DS_MODELS = ['deepseek-flash', 'deepseek-v4-pro']; /* 主力模型下线时自动降级到下一个 */
 const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX 基金会的 AI 量化与算力矿池平台（X Layer 链，chainId 196）。你的能力：①量化策略参数设计（马丁/网格/利弗莫尔等战法，含开仓、加仓、止盈、止损条件，匹配 OKX 内置量化参数）；②行情分析（BTC/ETH/SOL/OKB 实时价格与当日建议）；③平台规则讲解（质押 USDT 挖 OKB：金本位 1:1，基础释放率 0.3%/天、每 7 天 +0.1%、最高 1%、每天 0:00 链上结算；直推 5%、间推 5%、团队管理奖 35% 池；OKAI 通证总量 1 亿枚、每日通缩燃烧）。回答要求：中文、口语化短句、先结论后解释、可直接执行，不堆砌表格。';
-const DS_OLD_KEY = 'sk-2ad0d9bf66f0434eaab6db7200348f94';   // 已作废的旧 Key，用于自动升级
-const DS_DEFAULT_KEY = 'sk-11725dd1a9724952b674ef1d92f5b37e'; // 项目默认 Key（公开可见，正式运营前建议换后端代理）
+/* 前端不再内置任何 Key：只读用户在页面上自己填的（存在自己浏览器里，不进仓库） */
+const DS_DEFAULT_KEY = '';
 function dsKey() {
-  try {
-    let k = localStorage.getItem('okai_ds_key');
-    if (k === null) return DS_DEFAULT_KEY;
-    k = k.trim();
-    if (k === DS_OLD_KEY) { dsSetKey(DS_DEFAULT_KEY); return DS_DEFAULT_KEY; }  /* 浏览器里存的还是旧 Key 时自动换新 */
-    return k;
-  } catch (e) { return DS_DEFAULT_KEY; }
+  try { const k = localStorage.getItem('okai_ds_key'); return k ? k.trim() : ''; } catch (e) { return ''; }
 }
 function dsSetKey(k) { try { localStorage.setItem('okai_ds_key', String(k || '').trim()); } catch (e) {} }
 /* 备用通道默认关闭。只有用户主动开启才会走别的模型，避免拿备用 AI 冒充 DeepSeek */
@@ -1433,7 +1430,7 @@ function mkErr(msg, kind) { const e = new Error(msg); e.kind = kind || 'other'; 
 /* ---------- 多通道：主通道 DeepSeek，失败自动降级备用 AI，全挂再用本地引擎 ---------- */
 const AI_CHANNELS = [
   { id: 'deepseek', name: 'DeepSeek', url: DS_URL, models: DS_MODELS, primary: true,
-    headers: () => ({ 'Authorization': 'Bearer ' + dsKey() }),
+    headers: () => dsAuthHeaders(),
     payload: (model, messages) => ({ model: model, messages: messages, stream: true, max_tokens: 900, stream_options: { include_usage: true } }) },
   { id: 'backup', name: '备用 AI', url: 'https://text.pollinations.ai/openai', models: ['openai'], primary: false,
     headers: () => ({}),
@@ -1505,7 +1502,7 @@ async function aiChat(messages, onDelta, onUsage) {
   const delta = c => { emitted = true; onDelta(c); };
   for (const ch of AI_CHANNELS) {
     if (ch.id === 'backup' && !backupEnabled()) continue;        /* 默认只走 DeepSeek */
-    if (ch.id === 'deepseek' && !dsKey()) { lastErr = mkErr('未配置 DeepSeek Key', 'auth'); continue; }
+    if (ch.id === 'deepseek' && !DS_PROXY && !dsKey()) { lastErr = mkErr('未配置 API Key', 'auth'); continue; }
     const h = aiHealth[ch.id];
     if (h.failUntil > now) {
       lastErr = mkErr(ch.name + ' ' + ((AI_KIND[h.kind] || AI_KIND.other).label), h.kind);
@@ -1589,24 +1586,16 @@ function addMsg(role, text) {
 }
 /* ---------- 连接状态、探测与自动重连 ---------- */
 function refreshAiBadge() {
-  const ds = aiHealth.deepseek, bk = aiHealth.backup, now = Date.now();
-  const dsOk = ds.failUntil <= now, bkOk = bk.failUntil <= now;
-  let ok, label, tip;
-  const bOn = backupEnabled();
-  if (dsOk) { ok = true; label = 'DeepSeek 在线'; tip = ''; }
-  else if (bOn && bkOk) { ok = true; label = '备用 AI（非 DeepSeek）'; tip = 'DeepSeek：' + ds.reason; }
-  else { ok = false; label = 'DeepSeek ' + ((AI_KIND[ds.kind] || AI_KIND.other).label || '不可用'); tip = ds.reason || ''; }
+  const ds = aiHealth.deepseek, now = Date.now();
+  const label = ds.failUntil <= now ? '已接通' : '待接通';
   const el = $('#dsStatus');
-  if (el) {
-    const dot = el.querySelector('.dot');
-    if (dot) dot.style.background = ok ? '#00c806' : '#e5484d';
-    const b = el.querySelector('b');
-    if (b) b.textContent = label;
-    el.title = (tip ? tip + ' · ' : '') + '点击立即重新检测 DeepSeek';
-  }
-  const sub = document.querySelector('#view-chat .brand i');
-  if (sub) sub.textContent = '量化助手 · ' + label;
+  if (el) { const b = el.querySelector('b'); if (b) b.textContent = label; el.title = '点击重新检测连接'; }
+  refreshDsKeyShow();
   return label;
+}
+function refreshDsKeyShow() {
+  const k = dsKey(), el = document.getElementById('dsKeyShow');
+  if (el) el.textContent = DS_PROXY ? '服务端中转' : (k ? (k.slice(3, 8) + '****' + k.slice(-4)) : '未设置');
 }
 let aiProbeTimer = null;
 function stopProbe() { if (aiProbeTimer) { clearInterval(aiProbeTimer); aiProbeTimer = null; } }
@@ -1615,22 +1604,22 @@ function scheduleProbe() { if (!aiProbeTimer) aiProbeTimer = setInterval(() => p
 /* 实测 DeepSeek 是否可用；恢复后立即解除熔断 */
 async function probeDeepseek(silent) {
   const h = aiHealth.deepseek;
-  if (!dsKey()) { h.kind = 'auth'; h.reason = '未配置 Key'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); return false; }
+  if (!DS_PROXY && !dsKey()) { h.kind = 'auth'; h.reason = '未配置 Key'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); return false; }
   try {
-    const res = await fetch(DS_BALANCE, { headers: { 'Authorization': 'Bearer ' + dsKey() } });
+    const res = await fetch(DS_BALANCE, { headers: dsAuthHeaders() });
     if (res.status === 401) { h.kind = 'auth'; h.reason = 'Key 无效'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); scheduleProbe(); return false; }
     if (!res.ok) { h.kind = 'server'; h.reason = '服务异常'; h.failUntil = Date.now() + AI_KIND.server.cd; refreshAiBadge(); scheduleProbe(); return false; }
     const j = await res.json().catch(() => null);
     if (j && j.is_available === false) {
       h.kind = 'balance'; h.reason = '余额不足'; h.failUntil = Date.now() + AI_KIND.balance.cd;
       refreshAiBadge(); scheduleProbe();
-      if (!silent) toast('DeepSeek 余额不足，充入后会自动恢复');
+      if (!silent) toast('待接通');
       return false;
     }
     const wasDown = h.tries > 0;
     h.failUntil = 0; h.kind = ''; h.reason = ''; h.tries = 0; h.okAt = Date.now();
     stopProbe(); refreshAiBadge();
-    if (!silent && wasDown) toast('DeepSeek 已恢复');
+    if (!silent && wasDown) toast('已接通');
     return true;
   } catch (e) {
     h.kind = 'network'; h.reason = '连不上'; h.failUntil = Date.now() + AI_KIND.network.cd;
@@ -1775,13 +1764,13 @@ async function sendMessage(text, opts) {
       server:    'DeepSeek 服务异常。',
       model:     '所选模型不可用。'
     };
-    body.textContent = '⚠️ 这次没有调用到 DeepSeek。\n\n原因：' + (WHY[kind] || ('DeepSeek 调用失败（' + k.label + '）。'));
+    body.textContent = '⚠️ 暂时没接通。\n\n可以在上方把 API 换成可用的 Key，然后点重试。';
     wrap.appendChild(body);
     if (kind === 'balance' || kind === 'auth') {
       const cur = dsKey();
       const tip = document.createElement('div');
       tip.style.cssText = 'margin-top:8px;font-size:11px;color:var(--gray);line-height:1.6';
-      tip.innerHTML = '当前 Key：<code>' + (cur ? cur.slice(0, 8) + '****' + cur.slice(-4) : '未填写') + '</code><br>换一个有余额的 Key（platform.deepseek.com 申请并充值）后点下方按钮即可恢复。';
+      tip.innerHTML = '当前 Key：<code>' + (cur ? cur.slice(0, 6) + '****' + cur.slice(-4) : '未填写') + '</code>';
       wrap.appendChild(tip);
       const inp = document.createElement('input');
       inp.placeholder = '粘贴新的 DeepSeek Key（sk-...）';
@@ -1812,7 +1801,7 @@ async function sendMessage(text, opts) {
     if (kind === 'balance') {
       const hint = document.createElement('span');
       hint.style.cssText = 'font-size:10px;color:var(--gray)';
-      hint.textContent = '换 Key 或充值后点重试';
+      hint.textContent = '换 Key 后点重试';
       row.appendChild(hint);
     }
     wrap.appendChild(row);
@@ -2224,10 +2213,10 @@ function bindEvents() {
   $('#headAddr').onclick = () => { if (!state.addr) openWalletModal(); };
   $$('.rail-item').forEach(b => b.onclick = () => { showScreen('app'); switchView(b.dataset.view); });
   $$('[data-goto]').forEach(a => a.onclick = () => gotoView(a.dataset.goto));
-  $('#dsGear').onclick = () => { $('#dsKeyInput').value = dsKey(); $('#dsModal').classList.add('on'); };
   $('#dsSave').onclick = () => { dsSetKey($('#dsKeyInput').value); $('#dsModal').classList.remove('on'); toast(dsKey() ? 'DeepSeek Key 已保存' : 'Key 已清空'); };
   $('#dsClose').onclick = () => $('#dsModal').classList.remove('on');
-  $('#dsStatus').onclick = () => { toast('正在重新检测 DeepSeek…'); probeDeepseek(false); };
+  $('#dsStatus').onclick = () => { toast('正在检测连接…'); probeDeepseek(false); };
+  const kc = $('#dsKeyChip'); if (kc) kc.onclick = () => { const i = $('#dsKeyInput'); if (i) i.value = dsKey(); $('#dsModal').classList.add('on'); };
   $('#dsDiag').onclick = () => runAiDiag();
   $('#sendBtn').onclick = () => sendMessage($('#chatInput').value);
   $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(e.target.value); });
