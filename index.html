@@ -1364,6 +1364,14 @@ function renderOkaiChart() {
 
 function renderOkai() {
   const onChain = !!(chainMode && chainData);
+  /* K 线天数跟链上结算天数走：每结算一天多一根，不再停在第一根 */
+  if (onChain) {
+    const d = Math.max(0, Number(chainData.dayCount || 0));
+    if (state.okaiDays !== d) {
+      state.okaiDays = d;
+      try { localStorage.setItem('okai_okai_days', String(d)); } catch (e) {}
+    }
+  }
   /* 已入账 OKAI（链上 okaiCredit，U 计价） */
   const credit = onChain ? (chainData.okaiCredit || 0) : 0;
   /* 未领取的矿池收益按当日结算价折成 U，取 50% 作为待领取 OKAI */
@@ -1417,6 +1425,50 @@ async function dsAuthHeaders() {
 }
 const DS_MODELS = ['deepseek-flash', 'deepseek-v4-pro']; /* 主力模型下线时自动降级到下一个 */
 const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX 基金会的 AI 量化与算力矿池平台（X Layer 链，chainId 196）。你的能力：①量化策略参数设计（马丁/网格/利弗莫尔等战法，含开仓、加仓、止盈、止损条件，匹配 OKX 内置量化参数）；②行情分析（BTC/ETH/SOL/OKB 实时价格与当日建议）；③平台规则讲解（质押 USDT 挖 OKB：金本位 1:1，基础释放率 0.3%/天、每 7 天 +0.1%、最高 1%、每天 0:00 链上结算；直推 5%、间推 5%、团队管理奖 35% 池；OKAI 通证总量 1 亿枚、每日通缩燃烧）。回答要求：中文、口语化短句、先结论后解释、可直接执行，不堆砌表格。';
+/* ---------- 实时盘面数据：每次提问前抓行情 + K 线，拼进 AI 上下文 ---------- */
+let mktCache = { at: 0, text: '' };
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+async function buildMarketContext() {
+  const now = Date.now();
+  if (mktCache.text && now - mktCache.at < 30000) return mktCache.text;
+  const d = new Date();
+  const parts = [];
+  parts.push('当前北京时间：' + d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()));
+  await Promise.all(COINS.map(async (m) => {
+    try {
+      const [tk, kl] = await Promise.all([
+        fetchJSON(GATE + '/spot/tickers?currency_pair=' + m.symbol),
+        fetchJSON(GATE + '/spot/candlesticks?currency_pair=' + m.symbol + '&interval=1h&limit=25')
+      ]);
+      if (!tk || !tk[0]) return;
+      const t = tk[0];
+      const last = parseFloat(t.last), chg = parseFloat(t.change_percentage);
+      const hi = parseFloat(t.high_24h), lo = parseFloat(t.low_24h);
+      let k = '';
+      if (kl && kl.length > 8) {
+        const cl = kl.map(c => parseFloat(c[2]));
+        const ma = n => { const a = cl.slice(-n); return a.reduce((x, y) => x + y, 0) / a.length; };
+        const ma7 = ma(7), ma25 = ma(25);
+        const r6 = cl.slice(-6);
+        const trend = r6[r6.length - 1] >= r6[0] ? '上行' : '下行';
+        const amp = lo > 0 ? ((hi - lo) / lo * 100).toFixed(2) : '0';
+        k = '；1小时K线 MA7 ' + ma7.toFixed(2) + ' / MA25 ' + ma25.toFixed(2) +
+            '，近6小时' + trend + '（' + r6[0].toFixed(2) + '→' + r6[r6.length - 1].toFixed(2) + '）' +
+            '，24h振幅 ' + amp + '%' +
+            '，最近12根收盘：' + cl.slice(-12).map(v => v.toFixed(2)).join(' ');
+      }
+      parts.push(m.t + '：现价 ' + last + '，24h ' + (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%，24h高 ' + hi + ' / 低 ' + lo + k);
+    } catch (e) { /* 单个币种失败不影响其他 */ }
+  }));
+  if (chainMode && chainData) {
+    parts.push('用户矿池状态：质押 ' + chainData.stake + ' USDT，待领取 ' + chainData.pending.toFixed(6) + ' OKB，已领取 ' + chainData.claimed.toFixed(6) +
+      ' OKB，当前释放率 ' + (chainData.rate * 100).toFixed(2) + '%，链上结算价 ' + chainData.okbPrice + ' U/OKB，已结算 ' + chainData.dayCount + ' 天');
+  }
+  const text = parts.join('\n');
+  mktCache = { at: now, text: text };
+  return text;
+}
+
 /* 前端不再内置任何 Key：只读用户在页面上自己填的（存在自己浏览器里，不进仓库） */
 const DS_DEFAULT_KEY = '';
 function dsKey() {
@@ -1763,7 +1815,11 @@ async function sendMessage(text, opts) {
     typing.remove();
     $('#msgs').appendChild(bubble.el);
     let lastUsage = null;
-    const ch = await aiChat([{ role: 'system', content: DS_PERSONA }].concat(dsHist), (chunk) => {
+    let mkt = '';
+    try { mkt = await buildMarketContext(); } catch (e) { mkt = ''; }
+    const sys = DS_PERSONA + (mkt ? '\n\n【实时盘面数据（刚抓取，务必以此为准，不要凭记忆编造价格）】\n' + mkt : '') +
+      '\n\n分析要求：涉及价格、涨跌、K 线形态时只能用上面的实时数据；数据里没有的币种要说明抓不到，不要猜。';
+    const ch = await aiChat([{ role: 'system', content: sys }].concat(dsHist), (chunk) => {
       acc += chunk;
       if (!bodyEl) { bodyEl = document.createElement('div'); bubble.el.appendChild(bodyEl); }
       bodyEl.textContent = acc;
