@@ -646,6 +646,8 @@ button{font-family:inherit;cursor:pointer}
           </div>
           <div class="card">
             <div class="kv"><span>我的 OKAI（已产出）</span><b id="okaiAmount">0 枚</b></div>
+            <div class="kv"><span>待领取 OKAI</span><b id="okaiPending">0 枚</b></div>
+            <p class="mg-note" style="margin-top:8px">收益的 50% 折算为 OKAI；待领取部分在你领取矿池收益后入账</p>
           </div>
           <button class="btn disabled wide" id="okaiClaimBtn" disabled>领取</button>
           <p class="okai-wait">（待开放）</p>
@@ -903,7 +905,7 @@ async function loadChain(addr) {
       pending: Number(decU(g[1])) / 1e18,
       rate: Number(decU(g[2])) / 1e4,
       claimed: Number(decU(g[3])) / 1e18,
-      okaiCredit: Number(decU(g[4])) / 1e18,
+      okaiCredit: Number(decU(g[4])) / 1e6,   /* 链上按 USDT 最小单位记账 */
       contrib: Number(decU(g[5])) / 1e6,
       okbPrice: Number(decU(g[6])) / 1e6,
       totalStake: Number(decU(g[7])) / 1e6,
@@ -1360,15 +1362,22 @@ function renderOkaiChart() {
 
 function renderOkai() {
   const onChain = !!(chainMode && chainData);
-  const credit = onChain ? chainData.okaiCredit : 0;
+  /* 已入账 OKAI（链上 okaiCredit，U 计价） */
+  const credit = onChain ? (chainData.okaiCredit || 0) : 0;
+  /* 未领取的矿池收益按当日结算价折成 U，取 50% 作为待领取 OKAI */
+  const pendingU = onChain ? (chainData.pending || 0) * (chainData.okbPrice || 0) : 0;
+  const wait = pendingU * 0.5;
+  const produced = credit + wait;
   const pe = document.getElementById('okaiPrice');
-  if (pe) pe.textContent = onChain ? '—' : '—';
+  if (pe) pe.textContent = '—';
   const ch = document.getElementById('okaiChg');
-  if (ch) ch.textContent = onChain ? '待链上开通' : '待链上开通';
+  if (ch) ch.textContent = '待链上开通';
   const ae = document.getElementById('okaiAsset');
-  if (ae) ae.textContent = onChain ? fmt(credit) + ' 枚' : '—';
+  if (ae) ae.textContent = onChain ? fmtOkb(credit) + ' 枚' : '—';
   const am = document.getElementById('okaiAmount');
-  if (am) am.textContent = '—';
+  if (am) am.textContent = onChain ? fmtOkb(produced) + ' 枚' : '—';
+  const pd = document.getElementById('okaiPending');
+  if (pd) pd.textContent = onChain ? fmtOkb(wait) + ' 枚' : '—';
   renderOkaiChart();
 }
 let okaiTimer = null;
