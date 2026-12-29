@@ -1428,7 +1428,7 @@ function setBackupEnabled(v) { try { localStorage.setItem('okai_ai_backup', v ? 
 /* ---------- 错误分类：不同原因用不同冷却。余额问题冷却短，充值后能快速自动恢复 ---------- */
 const AI_KIND = {
   balance:   { cd: 45e3,  label: '余额不足' },
-  auth:      { cd: 900e3, label: 'Key 无效' },
+  auth:      { cd: 20e3,  label: '需要签名' },
   ratelimit: { cd: 20e3,  label: '触发限流' },
   server:    { cd: 45e3,  label: '服务异常' },
   network:   { cd: 15e3,  label: '连不上' },
@@ -1527,8 +1527,12 @@ async function aiChat(messages, onDelta, onUsage, onReason) {
     if (ch.id === 'deepseek' && !DS_PROXY && !dsKey()) { lastErr = mkErr('未配置 API Key', 'auth'); continue; }
     const h = aiHealth[ch.id];
     if (h.failUntil > now) {
-      lastErr = mkErr(ch.name + ' ' + ((AI_KIND[h.kind] || AI_KIND.other).label), h.kind);
-      continue;
+      if (ch.id === 'deepseek' && DS_PROXY && h.kind === 'auth') {
+        h.failUntil = 0; h.kind = ''; h.reason = ''; aiSigCache = null;   /* 签名类失败不冷却，直接重签 */
+      } else {
+        lastErr = mkErr(ch.name + ' ' + ((AI_KIND[h.kind] || AI_KIND.other).label), h.kind);
+        continue;
+      }
     }
     let chErr = null;
     for (let mi = 0; mi < ch.models.length; mi++) {
@@ -1546,6 +1550,11 @@ async function aiChat(messages, onDelta, onUsage, onReason) {
           if (kind === 'model') break;                            /* 模型下线，换下一个模型 */
           if ((kind === 'network' || kind === 'timeout') && attempt === 0) {   /* 网络抖动重试一次 */
             await new Promise(r => setTimeout(r, 700));
+            continue;
+          }
+          if (kind === 'auth' && DS_PROXY && attempt === 0) {                  /* 签名过期或换了钱包：丢掉旧签名重签一次 */
+            aiSigCache = null;
+            await new Promise(r => setTimeout(r, 300));
             continue;
           }
           break;
@@ -1629,7 +1638,7 @@ async function probeDeepseek(silent) {
   if (!DS_PROXY && !dsKey()) { h.kind = 'auth'; h.reason = '未配置 Key'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); return false; }
   try {
     const res = await fetch(DS_BALANCE, { headers: await dsAuthHeaders() });
-    if (res.status === 401) { h.kind = 'auth'; h.reason = 'Key 无效'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); scheduleProbe(); return false; }
+    if (res.status === 401) { h.kind = 'auth'; h.reason = DS_PROXY ? '需要签名' : 'Key 无效'; h.failUntil = Date.now() + AI_KIND.auth.cd; aiSigCache = null; refreshAiBadge(); scheduleProbe(); return false; }
     if (!res.ok) { h.kind = 'server'; h.reason = '服务异常'; h.failUntil = Date.now() + AI_KIND.server.cd; refreshAiBadge(); scheduleProbe(); return false; }
     const j = await res.json().catch(() => null);
     if (j && j.is_available === false) {
