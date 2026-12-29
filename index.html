@@ -1366,6 +1366,9 @@ const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX
 const DS_DEFAULT_KEY = 'sk-2ad0d9bf66f0434eaab6db7200348f94'; // 项目默认 Key（公开可见，正式运营前建议换后端代理）
 function dsKey() { try { const k = localStorage.getItem('okai_ds_key'); return k === null ? DS_DEFAULT_KEY : k.trim(); } catch (e) { return DS_DEFAULT_KEY; } }
 function dsSetKey(k) { try { localStorage.setItem('okai_ds_key', String(k || '').trim()); } catch (e) {} }
+/* 备用通道默认关闭。只有用户主动开启才会走别的模型，避免拿备用 AI 冒充 DeepSeek */
+function backupEnabled() { try { return localStorage.getItem('okai_ai_backup') === '1'; } catch (e) { return false; } }
+function setBackupEnabled(v) { try { localStorage.setItem('okai_ai_backup', v ? '1' : '0'); } catch (e) {} }
 
 /* ---------- 错误分类：不同原因用不同冷却。余额问题冷却短，充值后能快速自动恢复 ---------- */
 const AI_KIND = {
@@ -1463,6 +1466,7 @@ async function aiChat(messages, onDelta, onUsage) {
   let emitted = false, lastErr = null;
   const delta = c => { emitted = true; onDelta(c); };
   for (const ch of AI_CHANNELS) {
+    if (ch.id === 'backup' && !backupEnabled()) continue;        /* 默认只走 DeepSeek */
     if (ch.id === 'deepseek' && !dsKey()) { lastErr = mkErr('未配置 DeepSeek Key', 'auth'); continue; }
     const h = aiHealth[ch.id];
     if (h.failUntil > now) {
@@ -1474,6 +1478,7 @@ async function aiChat(messages, onDelta, onUsage) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           await aiStream(ch, ch.models[mi], messages, delta, onUsage);
+          ch.usedModel = ch.models[mi];
           h.failUntil = 0; h.kind = ''; h.reason = ''; h.tries = 0; h.okAt = Date.now();
           if (ch.id === 'deepseek') stopProbe();
           return ch;
@@ -1549,9 +1554,10 @@ function refreshAiBadge() {
   const ds = aiHealth.deepseek, bk = aiHealth.backup, now = Date.now();
   const dsOk = ds.failUntil <= now, bkOk = bk.failUntil <= now;
   let ok, label, tip;
+  const bOn = backupEnabled();
   if (dsOk) { ok = true; label = 'DeepSeek 在线'; tip = ''; }
-  else if (bkOk) { ok = true; label = '备用 AI 在线'; tip = 'DeepSeek：' + ds.reason; }
-  else { ok = false; label = 'AI 不可用'; tip = 'DeepSeek：' + ds.reason + '；备用：' + bk.reason; }
+  else if (bOn && bkOk) { ok = true; label = '备用 AI（非 DeepSeek）'; tip = 'DeepSeek：' + ds.reason; }
+  else { ok = false; label = 'DeepSeek ' + ((AI_KIND[ds.kind] || AI_KIND.other).label || '不可用'); tip = ds.reason || ''; }
   const el = $('#dsStatus');
   if (el) {
     const dot = el.querySelector('.dot');
@@ -1595,6 +1601,7 @@ async function probeDeepseek(silent) {
   }
 }
 async function probeBackup() {
+  if (!backupEnabled()) return false;   /* 备用通道未开启，不探测 */
   const h = aiHealth.backup;
   try {
     const r = await fetch('https://text.pollinations.ai/models');
@@ -1663,7 +1670,7 @@ function makeStreamBubble() {
         const tag = document.createElement('span');
         const c = channel.primary ? '#00c806' : '#0a84ff';
         tag.style.cssText = 'display:inline-block;margin-right:8px;font-size:10px;padding:2px 8px;border-radius:8px;color:' + c + ';background:' + (channel.primary ? 'rgba(0,200,6,0.08)' : 'rgba(10,132,255,0.08)');
-        tag.textContent = channel.name + (usage && usage.total_tokens ? ' · ' + usage.total_tokens + ' tokens' : '') + (ms ? ' · ' + (ms / 1000).toFixed(1) + 's' : '');
+        tag.textContent = (channel.usedModel ? 'DeepSeek · ' + channel.usedModel : channel.name) + (usage && usage.total_tokens ? ' · ' + usage.total_tokens + ' tokens' : '') + (ms ? ' · ' + (ms / 1000).toFixed(1) + 's' : '');
         wrap.insertBefore(tag, sp);
       }
     }
@@ -1717,12 +1724,44 @@ async function sendMessage(text, opts) {
     if (bubble && bubble.el) bubble.el.remove();  /* 空气泡不留 */
     if (dsHist.length && dsHist[dsHist.length - 1].role === 'user') dsHist.pop();  /* 失败回滚，避免污染上下文 */
     refreshAiBadge();
-    /* 失败气泡：本地引擎兜底 + 精确原因 + 重试按钮 */
+    /* 失败气泡：不再用本地引擎冒充 AI，直接说清没调用到 DeepSeek 的原因，并给换 Key 入口 */
     const wrap = document.createElement('div');
     wrap.className = 'bubble ai';
     const body = document.createElement('div');
-    body.textContent = aiReply(text).text + '\n\n———\n云端 AI 没连上：' + k.label + '。以上由本地策略引擎回复。';
+    const WHY = {
+      balance:   'DeepSeek 账户余额不足，接口直接拒单（402），这次没有调用到模型。',
+      auth:      'DeepSeek Key 无效或未填写。',
+      network:   '连不上 DeepSeek 接口。',
+      timeout:   'DeepSeek 响应超时。',
+      ratelimit: 'DeepSeek 触发限流，稍后自动恢复。',
+      server:    'DeepSeek 服务异常。',
+      model:     '所选模型不可用。'
+    };
+    body.textContent = '⚠️ 这次没有调用到 DeepSeek。\n\n原因：' + (WHY[kind] || ('DeepSeek 调用失败（' + k.label + '）。'));
     wrap.appendChild(body);
+    if (kind === 'balance' || kind === 'auth') {
+      const cur = dsKey();
+      const tip = document.createElement('div');
+      tip.style.cssText = 'margin-top:8px;font-size:11px;color:var(--gray);line-height:1.6';
+      tip.innerHTML = '当前 Key：<code>' + (cur ? cur.slice(0, 8) + '****' + cur.slice(-4) : '未填写') + '</code><br>换一个有余额的 Key（platform.deepseek.com 申请并充值）后点下方按钮即可恢复。';
+      wrap.appendChild(tip);
+      const inp = document.createElement('input');
+      inp.placeholder = '粘贴新的 DeepSeek Key（sk-...）';
+      inp.style.cssText = 'width:100%;margin-top:8px;padding:10px;border:1px solid #ddd;border-radius:10px;font-size:13px;box-sizing:border-box';
+      wrap.appendChild(inp);
+      const sv = document.createElement('button');
+      sv.className = 'speak'; sv.textContent = '保存 Key 并重试'; sv.style.marginTop = '8px';
+      sv.onclick = async () => {
+        const nk = inp.value.trim();
+        if (!/^sk-/.test(nk)) { toast('Key 格式不对，应以 sk- 开头'); return; }
+        dsSetKey(nk);
+        aiHealth.deepseek.failUntil = 0; aiHealth.deepseek.tries = 0; aiHealth.deepseek.kind = '';
+        const ok = await probeDeepseek(true);
+        if (ok) { toast('DeepSeek 已恢复'); wrap.remove(); sendMessage(text, { retry: true }); }
+        else toast('这个 Key 也不可用：' + (aiHealth.deepseek.reason || '请检查'));
+      };
+      wrap.appendChild(sv);
+    }
     const row = document.createElement('div');
     row.style.cssText = 'margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap';
     const rb = document.createElement('button');
@@ -1735,7 +1774,7 @@ async function sendMessage(text, opts) {
     if (kind === 'balance') {
       const hint = document.createElement('span');
       hint.style.cssText = 'font-size:10px;color:var(--gray)';
-      hint.textContent = '充入余额后会自动恢复';
+      hint.textContent = '换 Key 或充值后点重试';
       row.appendChild(hint);
     }
     wrap.appendChild(row);
