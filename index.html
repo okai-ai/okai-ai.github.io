@@ -157,6 +157,9 @@ button{font-family:inherit;cursor:pointer}
 .chat-head .brand b{display:block;font-size:15px;white-space:nowrap}
 .chat-head .brand i{white-space:nowrap}
 .chat-head .brand i{font-style:normal;font-size:11px;color:var(--gray)}
+.chat-head .brand .logo.sm{display:none}
+.chat-head .head-right{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+.chat-head .chip{padding:4px 10px;font-size:11px;gap:5px;max-width:none}
 .msgs{flex:1;overflow-y:auto;padding:18px 14px 8px;display:flex;flex-direction:column;gap:12px;position:relative}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:10px 20px 30px}
 .empty h2{font-size:17px;margin:18px 0 6px;letter-spacing:.5px}
@@ -1625,7 +1628,7 @@ function refreshAiBadge() {
 }
 function refreshDsKeyShow() {
   const k = dsKey(), el = document.getElementById('dsKeyShow');
-  if (el) el.textContent = DS_PROXY ? '中转' : (k ? (k.slice(3, 8) + '****' + k.slice(-4)) : '未设置');
+  if (el) { const t = DS_PROXY ? '' : (k ? (k.slice(3, 8) + '****' + k.slice(-4)) : '未设置'); el.textContent = t; el.style.display = t ? '' : 'none'; }
 }
 let aiProbeTimer = null;
 function stopProbe() { if (aiProbeTimer) { clearInterval(aiProbeTimer); aiProbeTimer = null; } }
