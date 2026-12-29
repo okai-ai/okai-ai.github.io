@@ -1462,7 +1462,7 @@ const aiHealth = {
 };
 
 /* 带超时的流式请求：20 秒内必须连上并出首字，出首字后放宽到 60 秒 */
-async function aiStream(ch, model, messages, onDelta, onUsage) {
+async function aiStream(ch, model, messages, onDelta, onUsage, onReason) {
   const ctl = new AbortController();
   let got = false, timer = null;
   const arm = ms => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), ms); };
@@ -1506,6 +1506,7 @@ async function aiStream(ch, model, messages, onDelta, onUsage) {
           const j = JSON.parse(payload);
           if (j.usage && onUsage) onUsage(j.usage);
           const d = j.choices && j.choices[0] && j.choices[0].delta;
+          if (d && d.reasoning_content && onReason) onReason(d.reasoning_content);
           if (d && d.content) onDelta(d.content);
         } catch (e) {}
       }
@@ -1516,10 +1517,11 @@ async function aiStream(ch, model, messages, onDelta, onUsage) {
 }
 
 /* 依次尝试可用通道，返回实际命中的通道；已吐字的通道不再降级，避免内容拼接错乱 */
-async function aiChat(messages, onDelta, onUsage) {
+async function aiChat(messages, onDelta, onUsage, onReason) {
   const now = Date.now();
   let emitted = false, lastErr = null;
   const delta = c => { emitted = true; onDelta(c); };
+  const reason = r => { emitted = true; if (onReason) onReason(r); };
   for (const ch of AI_CHANNELS) {
     if (ch.id === 'backup' && !backupEnabled()) continue;        /* 默认只走 DeepSeek */
     if (ch.id === 'deepseek' && !DS_PROXY && !dsKey()) { lastErr = mkErr('未配置 API Key', 'auth'); continue; }
@@ -1532,7 +1534,7 @@ async function aiChat(messages, onDelta, onUsage) {
     for (let mi = 0; mi < ch.models.length; mi++) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          await aiStream(ch, ch.models[mi], messages, delta, onUsage);
+          await aiStream(ch, ch.models[mi], messages, delta, onUsage, reason);
           ch.usedModel = ch.models[mi];
           h.failUntil = 0; h.kind = ''; h.reason = ''; h.tries = 0; h.okAt = Date.now();
           if (ch.id === 'deepseek') stopProbe();
@@ -1743,7 +1745,7 @@ async function sendMessage(text, opts) {
     dsHist.push({ role: 'user', content: text });
     if (dsHist.length > 14) dsHist = dsHist.slice(-14);
   }
-  let bubble = null, acc = '';
+  let bubble = null, acc = '', rsn = '', rsnEl = null, bodyEl = null;
   const t0 = Date.now();
   try {
     bubble = makeStreamBubble();
@@ -1752,9 +1754,19 @@ async function sendMessage(text, opts) {
     let lastUsage = null;
     const ch = await aiChat([{ role: 'system', content: DS_PERSONA }].concat(dsHist), (chunk) => {
       acc += chunk;
-      bubble.el.textContent = acc;
+      if (!bodyEl) { bodyEl = document.createElement('div'); bubble.el.appendChild(bodyEl); }
+      bodyEl.textContent = acc;
       $('#msgs').scrollTop = $('#msgs').scrollHeight;
-    }, (usage) => { lastUsage = usage; });
+    }, (usage) => { lastUsage = usage; }, (r) => {
+      rsn += r;
+      if (!rsnEl) {
+        rsnEl = document.createElement('div');
+        rsnEl.style.cssText = 'color:var(--gray);font-size:12px;line-height:1.6;margin-bottom:8px;padding-left:8px;border-left:2px solid rgba(0,0,0,.12)';
+        bubble.el.appendChild(rsnEl);
+      }
+      rsnEl.textContent = rsn;
+      $('#msgs').scrollTop = $('#msgs').scrollHeight;
+    });
     bubble.finish(acc, lastUsage, ch, Date.now() - t0);
     refreshAiBadge();
     dsHist.push({ role: 'assistant', content: acc });
