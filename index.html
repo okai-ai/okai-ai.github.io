@@ -1394,7 +1394,25 @@ const DS_PROXY = 'https://ep-0jthnykrfpb42cpm7es90e81fb.ep.tianacloud.com';
 const DS_PROXY_TOKEN = 'tia_1mNj4iu1aZW8H9DPKVXNTnkBZMagim5JsWpfIlKOTgdQ';
 const DS_URL = DS_PROXY ? DS_PROXY + '/chat/completions' : DS_HOST + '/chat/completions';
 const DS_BALANCE = DS_PROXY ? DS_PROXY + '/balance' : DS_HOST + '/user/balance';
-function dsAuthHeaders() { return DS_PROXY ? { 'Authorization': 'Bearer ' + DS_PROXY_TOKEN } : { 'Authorization': 'Bearer ' + dsKey() }; }
+let aiSigCache = null;
+/* 每次调用中转都要带钱包签名，服务端据此确认是真人钱包在用；签名 4 分钟内复用，不重复弹窗 */
+async function aiSignHeaders() {
+  if (!DS_PROXY) return {};
+  const w = window.ethereum;
+  if (!w || !chainMode || !state.addr) return {};
+  const addr = state.addr.toLowerCase();
+  const now = Math.floor(Date.now() / 1000);
+  if (aiSigCache && aiSigCache.addr === addr && now - aiSigCache.ts < 240) return aiSigCache.headers;
+  const ts = now;
+  const msg = 'OKAI AI\naddress:' + addr + '\nts:' + ts;
+  const sig = await w.request({ method: 'personal_sign', params: [msg, state.addr] });
+  aiSigCache = { addr: addr, ts: ts, headers: { 'X-OKAI-Addr': addr, 'X-OKAI-Ts': String(ts), 'X-OKAI-Sig': sig } };
+  return aiSigCache.headers;
+}
+async function dsAuthHeaders() {
+  const base = DS_PROXY ? { 'Authorization': 'Bearer ' + DS_PROXY_TOKEN } : { 'Authorization': 'Bearer ' + dsKey() };
+  try { return Object.assign(base, await aiSignHeaders()); } catch (e) { return base; }
+}
 const DS_MODELS = ['deepseek-flash', 'deepseek-v4-pro']; /* 主力模型下线时自动降级到下一个 */
 const DS_PERSONA = '你是 OKAI 平台的量化策略助手。OKAI 是源自 OKX 基金会的 AI 量化与算力矿池平台（X Layer 链，chainId 196）。你的能力：①量化策略参数设计（马丁/网格/利弗莫尔等战法，含开仓、加仓、止盈、止损条件，匹配 OKX 内置量化参数）；②行情分析（BTC/ETH/SOL/OKB 实时价格与当日建议）；③平台规则讲解（质押 USDT 挖 OKB：金本位 1:1，基础释放率 0.3%/天、每 7 天 +0.1%、最高 1%、每天 0:00 链上结算；直推 5%、间推 5%、团队管理奖 35% 池；OKAI 通证总量 1 亿枚、每日通缩燃烧）。回答要求：中文、口语化短句、先结论后解释、可直接执行，不堆砌表格。';
 /* 前端不再内置任何 Key：只读用户在页面上自己填的（存在自己浏览器里，不进仓库） */
@@ -1432,7 +1450,7 @@ function mkErr(msg, kind) { const e = new Error(msg); e.kind = kind || 'other'; 
 /* ---------- 多通道：主通道 DeepSeek，失败自动降级备用 AI，全挂再用本地引擎 ---------- */
 const AI_CHANNELS = [
   { id: 'deepseek', name: 'DeepSeek', url: DS_URL, models: DS_MODELS, primary: true,
-    headers: () => dsAuthHeaders(),
+    headers: async () => dsAuthHeaders(),
     payload: (model, messages) => ({ model: model, messages: messages, stream: true, max_tokens: 900, stream_options: { include_usage: true } }) },
   { id: 'backup', name: '备用 AI', url: 'https://text.pollinations.ai/openai', models: ['openai'], primary: false,
     headers: () => ({}),
@@ -1453,7 +1471,7 @@ async function aiStream(ch, model, messages, onDelta, onUsage) {
   try {
     res = await fetch(ch.url, {
       method: 'POST',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, ch.headers()),
+      headers: Object.assign({ 'Content-Type': 'application/json' }, await ch.headers()),
       body: JSON.stringify(ch.payload(model, messages)),
       signal: ctl.signal
     });
@@ -1608,7 +1626,7 @@ async function probeDeepseek(silent) {
   const h = aiHealth.deepseek;
   if (!DS_PROXY && !dsKey()) { h.kind = 'auth'; h.reason = '未配置 Key'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); return false; }
   try {
-    const res = await fetch(DS_BALANCE, { headers: dsAuthHeaders() });
+    const res = await fetch(DS_BALANCE, { headers: await dsAuthHeaders() });
     if (res.status === 401) { h.kind = 'auth'; h.reason = 'Key 无效'; h.failUntil = Date.now() + AI_KIND.auth.cd; refreshAiBadge(); scheduleProbe(); return false; }
     if (!res.ok) { h.kind = 'server'; h.reason = '服务异常'; h.failUntil = Date.now() + AI_KIND.server.cd; refreshAiBadge(); scheduleProbe(); return false; }
     const j = await res.json().catch(() => null);
@@ -1766,9 +1784,11 @@ async function sendMessage(text, opts) {
       server:    'DeepSeek 服务异常。',
       model:     '所选模型不可用。'
     };
-    body.textContent = '⚠️ 暂时没接通。\n\n可以在上方把 API 换成可用的 Key，然后点重试。';
+    body.textContent = (kind === 'auth')
+      ? '⚠️ 需要先连接钱包并完成签名，才能使用 AI 对话。\n\n请连接钱包后点重试。'
+      : '⚠️ 暂时没接通。\n\n' + (WHY[kind] || '请稍后点重试。');
     wrap.appendChild(body);
-    if (kind === 'balance' || kind === 'auth') {
+    if (!DS_PROXY && (kind === 'balance' || kind === 'auth')) {
       const cur = dsKey();
       const tip = document.createElement('div');
       tip.style.cssText = 'margin-top:8px;font-size:11px;color:var(--gray);line-height:1.6';
