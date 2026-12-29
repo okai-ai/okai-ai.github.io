@@ -614,8 +614,8 @@ button{font-family:inherit;cursor:pointer}
           </div>
           <div class="card mg-card">
             <div class="row-title">贡献值规则<span class="mg-tag">小区业绩 · 加权分红</span></div>
-            <p class="mg-rule">贡献值 = 去掉你最大的一个直推区，其余所有小区质押总额之和</p>
-            <p class="mg-ex">举例：直推 5 人各质押 1,000 U → 去掉最大区 1,000 → 贡献值 = 4,000 U</p>
+            <p class="mg-rule">贡献值 = 去掉最大的一个分支（该直推 + 他整条下线），其余所有分支的团队质押之和</p>
+            <p class="mg-ex">举例：直推 5 人各质押 1,000 U 且都没有下线 → 去掉最大分支 1,000 → 贡献值 = 4,000 U<br>若某个直推自己 1,000 U、下线再有 3,000 U，这个分支按 4,000 U 计</p>
             <p class="mg-note">分享收益 = 我的贡献值 ÷ 全网贡献值之和 × 管理奖池，金额显示在上方「分享收益」</p>
           </div>
           <div class="stats-row">
@@ -725,11 +725,11 @@ const DEMO_OKB_USD = 1; // 兜底汇率（行情源不可达时）
    ===================================================================== */
 const CHAIN_ID = 196;
 const RPC_LIST = ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com', 'https://xlayer.drpc.org'];
-const POOL_ADDR = '0x521c3480a6b1ee623c33c358ac21f0863762781b';
+const POOL_ADDR = '0x3f6e033f4DC1110011d7b9579298e7394Ef0B1ec';
 const USDT0_ADDR = '0x779Ded0c9e1022225f8E0630b35a9b54bE713736';
 const OKAI_ADDR = '0x6C378f026f8fd1a99E25D8495280396854485918';
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
-const SEL = { /* 预计算函数选择器（免 keccak 依赖）· 矿池 V2 */
+const SEL = { /* 预计算函数选择器（免 keccak 依赖）· 矿池 V3 */
   approve: '0x095ea7b3', balanceOf: '0x70a08231', allowance: '0xdd62ed3e',
   deposit: '0x6e553f65', claim: '0x4e71d92d', claimRef: '0x97b09aba', claimMgmt: '0x3df213e4',
   pendingOf: '0xf44136a1', stakeOf: '0x42623360', rateOf: '0xcbf09802',
@@ -2262,7 +2262,7 @@ function openTactic(i) {
 }
 
 /* ---------- 分享：直推/间推 + 团队管理奖 ---------- */
-/* 贡献值：去掉最大一个直推区，其余小区质押总额之和 */
+/* 贡献值：去掉最大一个分支（该直推 + 其整条下线），其余分支团队质押之和（合约 V3 口径） */
 function calcContribution(legs) {
   if (!legs || !legs.length) return 0;
   const max = Math.max.apply(null, legs);
@@ -2293,7 +2293,7 @@ function renderInvite() {
     $('#shareContrib').textContent = fmt(d.contrib) + ' U';
     $('#shareNote').textContent = d.contrib > 0
       ? '每天可领一次 · 金额随奖池累积'
-      : '贡献值为 0：需要至少 2 个直推区才有分享收益';
+      : '贡献值为 0：需要至少 2 个分支（去掉最大分支后还有余额）才有分享收益';
 
     const t = d.team || { direct: 0, indirect: 0, managers: 0, total: 0 };
     $('#d1').textContent = t.direct;      // 直推人数（链上 legs 实时统计）

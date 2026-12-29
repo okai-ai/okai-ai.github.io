@@ -1,12 +1,16 @@
-/* OKAI 矿池每日 0 点结算（GitHub Actions 常驻版）
-   ①抓 OKX 实时 OKB 价 ②dailySettle 写入当日价并一次性结算当天收益 ③OKAI 每日通缩燃烧 ④奖池余额体检
+/* OKAI 矿池每日结算（合约 V3 · GitHub Actions 常驻版）
+   V3 合约按「自然日（UTC+8）」判断是否已结算，所以本脚本可以高频跑：
+   ①读链上 lastSettleDay ②今天还没结算 → 抓 OKX/Gate 实时 OKB 价 → dailySettle
+   ③落后多天 → 先 settleBackfill 把漏掉的历史天补录 ④OKAI 每日通缩燃烧 ⑤奖池余额体检
    私钥只从环境变量 OKAI_KEEPER_KEY 读取（GitHub Secret），绝不写进仓库、绝不打印。 */
 import { ethers } from 'ethers';
 
-const POOL = '0x521c3480a6b1ee623c33c358ac21f0863762781b'; // 矿池 V2
-const OKAI = '0x6C378f026f8fd1a99E25D8495280396854485918'; // OKAI 代币
+const POOL = process.env.POOL_ADDR || '0x3f6e033f4DC1110011d7b9579298e7394Ef0B1ec'; // 矿池合约
+const OKAI = process.env.OKAI_ADDR || '0x6C378f026f8fd1a99E25D8495280396854485918'; // OKAI 代币
 const RPCS = ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com', 'https://xlayer.drpc.org'];
-const LOW_BAL = 0.05; // 奖池低于该值告警（OKB）
+const LOW_BAL = 0.05;      // 奖池低于该值告警（OKB）
+const MAX_BACKFILL = 60;   // 单次最多补录天数（与合约 MAX_DAYS_SETTLE 一致）
+const TZ = 8 * 3600;       // UTC+8
 
 const KEY = process.env.OKAI_KEEPER_KEY;
 const DRY = process.env.DRY_RUN === '1'; // 演练模式：只抓价和体检，不发交易
@@ -14,10 +18,16 @@ if (!KEY) { console.error('缺少 OKAI_KEEPER_KEY'); process.exit(1); }
 
 const poolIface = new ethers.Interface([
   'function dailySettle(uint256 price)',
+  'function settleBackfill(uint256[] prices)',
+  'function lastSettleDay() view returns (uint256)',
   'function lastSettleTime() view returns (uint256)',
-  'function dayCount() view returns (uint256)'
+  'function dayCount() view returns (uint256)',
+  'function userCount() view returns (uint256)',
+  'function currentPrice() view returns (uint256)'
 ]);
 const okaiIface = new ethers.Interface(['function dailyBurn()']);
+
+const dayNumber = ts => Math.floor((ts + TZ) / 86400);
 
 async function fetchPrice() {
   try {
@@ -42,16 +52,23 @@ if (!price || price < 1e6) {
 }
 console.log(`OKB 实时价：${price / 1e6} U`);
 
+const now = Math.floor(Date.now() / 1000);
+const today = dayNumber(now);
+console.log(`当前自然日编号：${today}`);
+
 for (const rpc of RPCS) {
   try {
     const provider = new ethers.JsonRpcProvider(rpc);
     const wallet = new ethers.Wallet(KEY, provider);
     const pool = new ethers.Contract(POOL, poolIface, wallet);
 
-    const last = Number(await pool.lastSettleTime());
-    const now = Math.floor(Date.now() / 1000);
-    if (last > 0 && now - last < 86400) {
-      console.log(`距上次结算未满 24 小时（还差约 ${Math.ceil((last + 86400 - now) / 60)} 分钟），本次跳过`);
+    const dayCount = Number(await pool.dayCount());
+    const lastDay = Number(await pool.lastSettleDay());
+    console.log(`链上已结算 ${dayCount} 天，上次结算日编号 ${lastDay}`);
+
+    // 今天已经结算过 → 跳过（合约也会拒绝，重复跑无副作用）
+    if (dayCount > 0 && today <= lastDay) {
+      console.log('今日已结算，本次跳过');
       process.exit(0);
     }
 
@@ -62,11 +79,25 @@ for (const rpc of RPCS) {
     }
 
     if (DRY) {
-      console.log('演练模式：跳过发送 dailySettle');
+      console.log('演练模式：跳过发送交易');
       console.log(`奖池 OKB 余额：${parseFloat(ethers.formatEther(await provider.getBalance(POOL)))}`);
       process.exit(0);
     }
 
+    // 落后多天：先补录缺失的历史天（用当前价，历史价无法可靠回溯）
+    const missing = dayCount > 0 ? today - lastDay - 1 : 0;
+    if (missing > 0) {
+      const n = Math.min(missing, MAX_BACKFILL);
+      console.log(`漏结算 ${missing} 天，本次补录 ${n} 天`);
+      const prices = new Array(n).fill(price);
+      const btx = await pool.settleBackfill(prices);
+      console.log('settleBackfill 已提交：' + btx.hash);
+      const brc = await btx.wait();
+      if (brc.status !== 1) throw new Error('settleBackfill 执行失败');
+      if (missing > n) console.log(`::warning::仍落后 ${missing - n} 天，下次运行继续补录`);
+    }
+
+    // 今日结算
     const tx = await pool.dailySettle(price);
     console.log('dailySettle 已提交：' + tx.hash);
     const rc = await tx.wait();
@@ -85,7 +116,7 @@ for (const rpc of RPCS) {
       console.log(`::warning::奖池余额低于 ${LOW_BAL} OKB，用户领取会失败，请尽快注资到 ${POOL}`);
     }
 
-    console.log('今日 0 点结算完成');
+    console.log('今日结算完成');
     process.exit(0);
   } catch (e) {
     console.log(`${rpc} 失败：${e.shortMessage || e.message}`);
