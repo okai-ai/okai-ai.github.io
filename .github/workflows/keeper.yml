@@ -1,0 +1,23 @@
+name: OKAI 矿池每日 0 点结算
+
+on:
+  schedule:
+    - cron: '0 16 * * *'    # UTC 16:00 = 北京时间 00:00
+    - cron: '30 16 * * *'   # 0:30 兜底补跑（0 点已结算则自动跳过）
+  workflow_dispatch:        # 手动触发
+
+jobs:
+  settle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: 安装依赖
+        run: npm install --no-save ethers@6
+      - name: 执行每日结算
+        env:
+          OKAI_KEEPER_KEY: ${{ secrets.OKAI_KEEPER_KEY }}
+        run: node keeper/keeper.mjs
