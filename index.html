@@ -750,21 +750,26 @@ function callData(sel, args) { return sel + (args || []).join(''); }
 function decU(h) { return BigInt('0x' + padHex(h, 64)); }
 function decA(h) { return '0x' + padHex(h, 64).slice(24).toLowerCase(); }
 /* ---------- JSON-RPC（多端点自动降级，可指定超时） ---------- */
-async function rpcCall(method, params, timeout) {
+async function rpcCall(method, params, timeout, race) {
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+  const one = u => {
+    const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), timeout || 5000);
+    return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, signal: ctl.signal })
+      .then(res => res.json())
+      .then(j => { if (j.error) throw new Error(j.error.message || 'rpc error'); return j.result; })
+      .finally(() => clearTimeout(to));
+  };
+  if (race) {                                   /* 多端点竞速：谁先回用谁，慢节点不再拖时间 */
+    try { return await Promise.any(RPC_LIST.map(one)); } catch (e) { return null; }
+  }
   for (const u of RPC_LIST) {
-    try {
-      const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), timeout || 5000);
-      const res = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: ctl.signal });
-      clearTimeout(to);
-      const j = await res.json();
-      if (j.error) throw new Error(j.error.message || 'rpc error');
-      return j.result;
-    } catch (e) { /* 换下一个端点 */ }
+    try { return await one(u); } catch (e) { /* 换下一个端点 */ }
   }
   return null;
 }
-const ethCall = (to, data) => rpcCall('eth_call', [{ to, data }, 'latest']);
+/* 余额/质押这类少量关键读取走竞速；团队网体这种大批量读取走顺序，避免放大请求量 */
+const ethCall = (to, data) => rpcCall('eth_call', [{ to, data }, 'latest'], 5000, true);
+const ethCallLite = (to, data) => rpcCall('eth_call', [{ to, data }, 'latest'], 3500, false);
 /* ---------- 钱包（OKX Wallet 注入对象） ---------- */
 function getWallet() { return window.okxwallet || window.ethereum || null; }
 /* 链上数据缓存：null = 未连接钱包 */
@@ -922,56 +927,72 @@ async function loadChain(addr) {
       legCount: Number(decU(g[16] || '0x0')),
       mgmtPool: Number(decU(g[17] || '0x0')) / 1e18
     };
-    chainData.team = { direct: 0, indirect: 0, managers: 0, total: 0 };
-    /* 团队网体递归查询慢，放后台补数据，不阻塞余额/质押刷新 */
-    buildTeam(addr).then(t => { if (chainData) chainData.team = t; if ($('#view-share').classList.contains('on')) renderInvite(); }).catch(() => {});
+    /* 团队人数：先用上次的结果秒显示，再后台逐层刷新，每层算完立刻更新界面 */
+    const cached = teamCache[addr.toLowerCase()];
+    chainData.team = cached ? Object.assign({}, cached) : { direct: 0, indirect: 0, managers: 0, total: 0 };
+    buildTeam(addr, t => {
+      teamCache[addr.toLowerCase()] = t;
+      if (chainData && state.addr && state.addr.toLowerCase() === addr.toLowerCase()) {
+        chainData.team = t;
+        if ($('#view-share') && $('#view-share').classList.contains('on')) renderInvite();
+      }
+    }).catch(() => {});
   } catch (e) { chainData = null; }
 }
 /* ---------- 团队网体（链上 legs 直推列表实时统计） ---------- */
+const teamCache = {};
+async function legCountOf(addr) {
+  const r = await ethCallLite(POOL_ADDR, callData(SEL.legCount, [encA(addr)]));
+  return r ? Number(decU(r)) : 0;
+}
 async function legAt(addr, i) {
-  const r = await ethCall(POOL_ADDR, callData(SEL.legs, [encA(addr), encU6(i)]));
+  const r = await ethCallLite(POOL_ADDR, callData(SEL.legs, [encA(addr), encU6(i)]));
   if (!r || !/^0x[0-9a-f]{64}$/i.test(r)) return null;
   const a = '0x' + r.slice(26);
   return a === ZERO_ADDR ? null : a;
 }
 async function legChildren(addr) {
+  /* 先读准确的下线数量，再按数量精确取，不再逐个探空 */
+  const n = Math.min(await legCountOf(addr), 200);
+  if (!n) return [];
   const out = [];
-  let i = 0;
-  while (i < 200) {
-    const end = Math.min(i + 8, 200);
+  for (let i = 0; i < n; i += 12) {
     const idxs = [];
-    for (let j = i; j < end; j++) idxs.push(j);
+    for (let j = i; j < Math.min(i + 12, n); j++) idxs.push(j);
     const rs = await Promise.all(idxs.map(j => legAt(addr, j)));
-    let cont = true;
-    rs.forEach((a) => { if (a) out.push(a); else cont = false; });
-    i = end;
-    if (!cont) break;
+    rs.forEach(a => { if (a) out.push(a); });
   }
   return out;
 }
-async function buildTeam(me) {
+async function mapLimit(list, limit, fn) {
+  const out = new Array(list.length);
+  let cur = 0;
+  const worker = async () => { while (cur < list.length) { const i = cur++; out[i] = await fn(list[i], i); } };
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
+  return out;
+}
+/* onStage：每算完一层就把最新人数推给界面，直推先出来，不用等整棵树跑完 */
+async function buildTeam(me, onStage) {
   const empty = { direct: 0, indirect: 0, managers: 0, total: 0 };
   if (!me) return empty;
   try {
+    const team = { direct: 0, indirect: 0, managers: 0, total: 0 };
+    const push = () => { if (onStage) onStage({ direct: team.direct, indirect: team.indirect, managers: team.managers, total: team.total }); };
     const direct = await legChildren(me);
-    let managers = 0;
-    const indSet = new Set();
+    team.direct = direct.length; team.total = direct.length;
+    push();
     const allSet = new Set(direct);
-    for (const d of direct) {
-      const c = await legChildren(d);
-      if (c.length) managers++;
-      c.forEach(x => { indSet.add(x); allSet.add(x); });
+    let frontier = direct, managers = 0, depth = 0;
+    while (frontier.length && depth < 12) {
+      const next = [];
+      const rs = await mapLimit(frontier, 6, a => legChildren(a));
+      rs.forEach(c => { if (c.length) managers++; c.forEach(x => { if (!allSet.has(x)) { allSet.add(x); next.push(x); } }); });
+      depth++;
+      frontier = next;
+      team.managers = managers; team.total = allSet.size; team.indirect = allSet.size - direct.length;
+      push();
     }
-    let queue = Array.from(indSet);
-    let guard = 0;
-    while (queue.length && guard < 250) {
-      const cur = queue.shift();
-      guard++;
-      const c = await legChildren(cur);
-      for (const x of c) { if (!allSet.has(x)) { allSet.add(x); queue.push(x); } }
-      if (guard % 10 === 0) await new Promise(r => setTimeout(r, 0));
-    }
-    return { direct: direct.length, indirect: indSet.size, managers, total: allSet.size };
+    return team;
   } catch (e) { return empty; }
 }
 /* ---------- 交易发送 ---------- */
