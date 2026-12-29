@@ -930,13 +930,16 @@ async function loadChain(addr) {
     /* 团队人数：先用上次的结果秒显示，再后台逐层刷新，每层算完立刻更新界面 */
     const cached = teamCache[addr.toLowerCase()];
     chainData.team = cached ? Object.assign({}, cached) : { direct: 0, indirect: 0, managers: 0, total: 0 };
-    buildTeam(addr, t => {
+    const onTeam = t => {
       teamCache[addr.toLowerCase()] = t;
       if (chainData && state.addr && state.addr.toLowerCase() === addr.toLowerCase()) {
         chainData.team = t;
         if ($('#view-share') && $('#view-share').classList.contains('on')) renderInvite();
       }
-    }).catch(() => {});
+    };
+    /* 节点偶发限流会让团队查询失败，这里自动重试两次，避免人数显示成 0 */
+    const runTeam = left => buildTeam(addr, onTeam).catch(() => { if (left > 0) setTimeout(() => runTeam(left - 1), 1500); });
+    runTeam(2);
   } catch (e) { chainData = null; }
 }
 /* ---------- 团队网体（链上 legs 直推列表实时统计） ---------- */
