@@ -489,8 +489,7 @@ button{font-family:inherit;cursor:pointer}
         <header class="chat-head">
           <div class="brand"><span class="logo sm">OKAI</span><div><b>OKAI</b><i>量化助手</i></div></div>
           <div class="head-right">
-            <span class="chip" id="dsKeyChip" style="display:inline-flex;align-items:center;font-size:11px;color:var(--gray);margin-right:6px;cursor:pointer;white-space:nowrap" title="点击更换 API Key">API <b id="dsKeyShow" style="margin-left:4px;font-weight:600">—</b></span>
-            <span class="chip" id="dsStatus" style="display:inline-flex;align-items:center;font-size:11px;color:var(--gray);cursor:pointer;white-space:nowrap" title="点击重新检测连接"><b>待接通</b></span>
+            <span class="chip" id="dsKeyChip" style="display:inline-flex;align-items:center;font-size:11px;color:var(--gray);margin-right:6px;cursor:pointer;white-space:nowrap" title="点击检测连接"><b>API</b><b id="dsKeyShow" style="margin-left:4px;font-weight:600">—</b><b id="dsStatus" style="margin-left:6px;font-weight:600">待接通</b></span>
             <div class="chip off" id="headAddr"><span class="dot"></span><b>未连接</b></div>
           </div>
         </header>
@@ -1620,13 +1619,13 @@ function refreshAiBadge() {
   const ds = aiHealth.deepseek, now = Date.now();
   const label = ds.failUntil <= now ? '已接通' : '待接通';
   const el = $('#dsStatus');
-  if (el) { const b = el.querySelector('b'); if (b) b.textContent = label; el.title = '点击重新检测连接'; }
+  if (el) { el.textContent = label; el.title = '点击重新检测连接'; }
   refreshDsKeyShow();
   return label;
 }
 function refreshDsKeyShow() {
   const k = dsKey(), el = document.getElementById('dsKeyShow');
-  if (el) el.textContent = DS_PROXY ? '服务端中转' : (k ? (k.slice(3, 8) + '****' + k.slice(-4)) : '未设置');
+  if (el) el.textContent = DS_PROXY ? '中转' : (k ? (k.slice(3, 8) + '****' + k.slice(-4)) : '未设置');
 }
 let aiProbeTimer = null;
 function stopProbe() { if (aiProbeTimer) { clearInterval(aiProbeTimer); aiProbeTimer = null; } }
@@ -2258,8 +2257,12 @@ function bindEvents() {
   $$('[data-goto]').forEach(a => a.onclick = () => gotoView(a.dataset.goto));
   $('#dsSave').onclick = () => { dsSetKey($('#dsKeyInput').value); $('#dsModal').classList.remove('on'); toast(dsKey() ? 'DeepSeek Key 已保存' : 'Key 已清空'); };
   $('#dsClose').onclick = () => $('#dsModal').classList.remove('on');
-  $('#dsStatus').onclick = () => { toast('正在检测连接…'); probeDeepseek(false); };
-  const kc = $('#dsKeyChip'); if (kc) kc.onclick = () => { const i = $('#dsKeyInput'); if (i) i.value = dsKey(); $('#dsModal').classList.add('on'); };
+  const kc = $('#dsKeyChip');
+  if (kc) kc.onclick = () => {
+    if (DS_PROXY) { toast('正在检测连接…'); probeDeepseek(false); return; }
+    const i = $('#dsKeyInput'); if (i) i.value = dsKey();
+    $('#dsModal').classList.add('on');
+  };
   $('#dsDiag').onclick = () => runAiDiag();
   $('#sendBtn').onclick = () => sendMessage($('#chatInput').value);
   $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(e.target.value); });
