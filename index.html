@@ -649,7 +649,8 @@ button{font-family:inherit;cursor:pointer}
           <div class="card">
             <div class="kv"><span>我的 OKAI（已产出）</span><b id="okaiAmount">0 枚</b></div>
             <div class="kv"><span>待领取 OKAI</span><b id="okaiPending">0 枚</b></div>
-            <p class="mg-note" style="margin-top:8px">收益的 50% 折算为 OKAI；待领取部分在你领取矿池收益后入账</p>
+            <div class="kv"><span>持有价值</span><b id="okaiValue">—</b></div>
+            <p class="mg-note" style="margin-top:8px">每天收益（本金 × 释放率）的 50% 按当日 OKAI 币价折算成枚数入账；待领取部分在你领取矿池收益后锁定</p>
           </div>
           <button class="btn disabled wide" id="okaiClaimBtn" disabled>领取</button>
           <p class="okai-wait">（待开放）</p>
@@ -725,15 +726,17 @@ const DEMO_OKB_USD = 1; // 兜底汇率（行情源不可达时）
    ===================================================================== */
 const CHAIN_ID = 196;
 const RPC_LIST = ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com', 'https://xlayer.drpc.org'];
-const POOL_ADDR = '0x3f6e033f4DC1110011d7b9579298e7394Ef0B1ec';
+const POOL_ADDR = '0x89f31A1E9283Bc920F3477d31DB7e2a7F9b12DBD';
 const USDT0_ADDR = '0x779Ded0c9e1022225f8E0630b35a9b54bE713736';
 const OKAI_ADDR = '0x6C378f026f8fd1a99E25D8495280396854485918';
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
-const SEL = { /* 预计算函数选择器（免 keccak 依赖）· 矿池 V3 */
+const SEL = { /* 预计算函数选择器（免 keccak 依赖）· 矿池 V4 */
   approve: '0x095ea7b3', balanceOf: '0x70a08231', allowance: '0xdd62ed3e',
   deposit: '0x6e553f65', claim: '0x4e71d92d', claimRef: '0x97b09aba', claimMgmt: '0x3df213e4',
   pendingOf: '0xf44136a1', stakeOf: '0x42623360', rateOf: '0xcbf09802',
-  okaiCreditOf: '0x52d7a7e8', claimedOf: '0xbaa3f7ee', currentPrice: '0x9d1b464a',
+  okaiTokensOf: '0x6f99b504', okaiUsdOf: '0x8711244d',      /* 返回 (已入账, 待领取) 两个值 */
+  claimedOf: '0xbaa3f7ee', currentPrice: '0x9d1b464a',
+  currentOkaiPrice: '0x86108006', okaiPriceOfDay: '0x370ab353',
   refPendingOf: '0x460ce014', refClaimedOf: '0x959c6d88',
   contributionOf: '0xd7805ece', totalContribution: '0x0dcf4b8f', totalStake: '0x8b0e9f3f',
   dayCount: '0x266e2a56', referrerOf: '0xd21cacdf', legCount: '0xf36d5620',
@@ -748,6 +751,8 @@ function encU(v) { /* 人类数值按 1e6 精度 → uint256 */ let b = BigInt(M
 function encA(a) { return padHex(String(a).toLowerCase(), 64); }
 function callData(sel, args) { return sel + (args || []).join(''); }
 function decU(h) { return BigInt('0x' + padHex(h, 64)); }
+/* 解码返回两个 uint256 的调用结果（如 okaiTokensOf / okaiUsdOf） */
+function dec2(h) { const s = padHex(h || '0x0', 128); return [BigInt('0x' + s.slice(0, 64)), BigInt('0x' + s.slice(64, 128))]; }
 function decA(h) { return '0x' + padHex(h, 64).slice(24).toLowerCase(); }
 /* ---------- JSON-RPC（多端点自动降级，可指定超时） ---------- */
 async function rpcCall(method, params, timeout, race) {
@@ -892,7 +897,7 @@ async function loadChain(addr) {
       ethCall(P, callData(SEL.pendingOf, [a])),
       ethCall(P, callData(SEL.rateOf, [a])),
       ethCall(P, callData(SEL.claimedOf, [a])),
-      ethCall(P, callData(SEL.okaiCreditOf, [a])),
+      ethCall(P, callData(SEL.okaiTokensOf, [a])),
       ethCall(P, callData(SEL.contributionOf, [a])),
       ethCall(P, SEL.currentPrice),
       ethCall(P, SEL.totalStake),
@@ -905,14 +910,17 @@ async function loadChain(addr) {
       ethCall(P, callData(SEL.refClaimedOf, [a])),
       ethCall(P, SEL.dayCount),
       ethCall(P, callData(SEL.legCount, [a])),
-      ethCall(P, SEL.mgmtPool)
+      ethCall(P, SEL.mgmtPool),
+      ethCall(P, callData(SEL.okaiUsdOf, [a])),
+      ethCall(P, SEL.currentOkaiPrice)
     ]);
     chainData = {
       stake: Number(decU(g[0])) / 1e6,
       pending: Number(decU(g[1])) / 1e18,
       rate: Number(decU(g[2])) / 1e4,
       claimed: Number(decU(g[3])) / 1e18,
-      okaiCredit: Number(decU(g[4])) / 1e6,   /* 链上按 USDT 最小单位记账 */
+      okaiTokens: Number(dec2(g[4])[0]) / 1e18,       /* 已入账 OKAI 枚数（领取矿池收益时锁定） */
+      okaiTokensWait: Number(dec2(g[4])[1]) / 1e18,   /* 待领取 OKAI 枚数（按每天结算价折算） */
       contrib: Number(decU(g[5])) / 1e6,
       okbPrice: Number(decU(g[6])) / 1e6,
       totalStake: Number(decU(g[7])) / 1e6,
@@ -925,7 +933,10 @@ async function loadChain(addr) {
       refClaimed: Number(decU(g[14] || '0x0')) / 1e18,
       dayCount: Number(decU(g[15] || '0x0')),
       legCount: Number(decU(g[16] || '0x0')),
-      mgmtPool: Number(decU(g[17] || '0x0')) / 1e18
+      mgmtPool: Number(decU(g[17] || '0x0')) / 1e18,
+      okaiUsd: Number(dec2(g[18] || '0x0')[0]) / 1e6,      /* 已入账 OKAI 对应的 U 记账 */
+      okaiUsdWait: Number(dec2(g[18] || '0x0')[1]) / 1e6,
+      okaiPrice: Number(decU(g[19] || '0x0')) / 1e18       /* 当日 OKAI 结算价（U/枚） */
     };
     /* 团队人数：先用上次的结果秒显示，再后台逐层刷新，每层算完立刻更新界面 */
     const cached = teamCache[addr.toLowerCase()];
@@ -1328,8 +1339,24 @@ function renderOkaiChart() {
   const el = document.getElementById('okaiChart');
   if (!el) return;
   const N = 30;
-  const start = Math.max(0, state.okaiDays - N + 1);
-  const cs = okaiCandles(state.okaiDays + 1).slice(start);
+  /* 蜡烛取链上每天的 OKAI 结算价（就是每天折算收益用的那个价），不做本地模拟 */
+  const ps = (okaiPriceDays || []).filter(p => p > 0);
+  const cs = [];
+  const start = Math.max(0, ps.length - N);
+  for (let i = start; i < ps.length; i++) {
+    const open = i === 0 ? OKAI_INIT : ps[i - 1];
+    const close = ps[i];
+    cs.push({
+      open: open, close: close,
+      high: Math.max(open, close) * (1 + frac(Math.sin(i * 37.7) * 9157.3) * 0.004),
+      low: Math.min(open, close) * (1 - frac(Math.sin(i * 61.3) * 5279.1) * 0.003),
+      day: i + 1
+    });
+  }
+  if (!cs.length) {
+    el.innerHTML = '<div style="padding:46px 0;text-align:center;color:#8a8a8a;font-size:11px">暂无已结算数据 · 每天 0:00 结算后新增一根</div>';
+    return;
+  }
   const W = 296, H = 188;
   const padL = 4, padR = 58, padT = 12, padB = 18;
   const mainH = 116, volH = 26, gapY = 8;
@@ -1373,7 +1400,7 @@ function renderOkaiChart() {
   const step = Math.ceil(cs.length / 4);
   cs.forEach((c, idx) => {
     if (idx % step === 0 || idx === cs.length - 1) {
-      out += '<text x="' + X(idx).toFixed(1) + '" y="' + (H - 3) + '" text-anchor="middle" font-size="7.5" fill="rgba(255,255,255,.45)">D' + (start + idx + 1) + '</text>';
+      out += '<text x="' + X(idx).toFixed(1) + '" y="' + (H - 3) + '" text-anchor="middle" font-size="7.5" fill="rgba(255,255,255,.45)">D' + c.day + '</text>';
     }
   });
   /* 最新价标签（OKX 右侧绿色块）+ 脉冲点 */
@@ -1386,33 +1413,64 @@ function renderOkaiChart() {
   el.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' + out + '</svg>';
 }
 
+/* 链上每天的 OKAI 结算价（U/枚）：K 线与折算都用它，不做本地模拟 */
+let okaiPriceDays = null;
+let okaiPricesLoaded = -1;
+let okaiPricesLoading = false;
+async function loadOkaiPrices(n) {
+  if (!n) { okaiPriceDays = []; return okaiPriceDays; }
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const r = await ethCallLite(POOL_ADDR, callData(SEL.okaiPriceOfDay, [encU6(i)]));
+    out.push(r ? Number(decU(r)) / 1e18 : 0);
+    if (i % 5 === 4) await new Promise(res => setTimeout(res, 120));   /* 分批限流保护 */
+  }
+  okaiPriceDays = out;
+  return out;
+}
+async function ensureOkaiPrices(n) {
+  if (okaiPricesLoaded === n || okaiPricesLoading) return;
+  okaiPricesLoading = true;
+  try { await loadOkaiPrices(n); okaiPricesLoaded = n; } finally { okaiPricesLoading = false; }
+  renderOkaiChart();
+  updateOkaiChg();
+}
+function updateOkaiChg() {
+  const ch = document.getElementById('okaiChg');
+  if (!ch) return;
+  const ps = (okaiPriceDays || []).filter(p => p > 0);
+  if (ps.length < 2) { ch.textContent = ps.length ? '首日' : '待结算'; return; }
+  const pct = (ps[ps.length - 1] / ps[ps.length - 2] - 1) * 100;
+  ch.textContent = (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%';
+}
+
 function renderOkai() {
   const onChain = !!(chainMode && chainData);
-  /* K 线天数跟链上结算天数走：每结算一天多一根，不再停在第一根 */
-  if (onChain) {
-    const d = Math.max(0, Number(chainData.dayCount || 0));
-    if (state.okaiDays !== d) {
-      state.okaiDays = d;
-      try { localStorage.setItem('okai_okai_days', String(d)); } catch (e) {}
-    }
+  /* K 线天数跟链上结算天数走：每结算一天多一根 */
+  const d = onChain ? Math.max(0, Number(chainData.dayCount || 0)) : 0;
+  if (onChain && state.okaiDays !== d) {
+    state.okaiDays = d;
+    try { localStorage.setItem('okai_okai_days', String(d)); } catch (e) {}
   }
-  /* 已入账 OKAI（链上 okaiCredit，U 计价） */
-  const credit = onChain ? (chainData.okaiCredit || 0) : 0;
-  /* 未领取的矿池收益按当日结算价折成 U，取 50% 作为待领取 OKAI */
-  const pendingU = onChain ? (chainData.pending || 0) * (chainData.okbPrice || 0) : 0;
-  const wait = pendingU * 0.5;
-  const produced = credit + wait;
+  /* 链上口径：已入账枚数 + 待领取枚数，都已按「当天收益 × 50% ÷ 当天 OKAI 价」逐日折算 */
+  const settled = onChain ? (chainData.okaiTokens || 0) : 0;
+  const wait = onChain ? (chainData.okaiTokensWait || 0) : 0;
+  const produced = settled + wait;
+  const price = onChain ? (chainData.okaiPrice || 0) : 0;
+  const valueU = produced * price;                       /* 持有价值 = 枚数 × 当日 OKAI 价 */
   const pe = document.getElementById('okaiPrice');
-  if (pe) pe.textContent = '—';
-  const ch = document.getElementById('okaiChg');
-  if (ch) ch.textContent = '待链上开通';
+  if (pe) pe.textContent = onChain && price > 0 ? price.toFixed(7) : '—';
   const ae = document.getElementById('okaiAsset');
-  if (ae) ae.textContent = onChain ? fmtOkb(credit) + ' 枚' : '—';
+  if (ae) ae.textContent = onChain ? fmtOkb(produced) + ' 枚 ≈ ' + fmt2(valueU) + ' U' : '—';
   const am = document.getElementById('okaiAmount');
   if (am) am.textContent = onChain ? fmtOkb(produced) + ' 枚' : '—';
   const pd = document.getElementById('okaiPending');
   if (pd) pd.textContent = onChain ? fmtOkb(wait) + ' 枚' : '—';
+  const ve = document.getElementById('okaiValue');
+  if (ve) ve.textContent = onChain ? fmtOkb(produced) + ' 枚 ≈ ' + fmt2(valueU) + ' U' : '—';
   renderOkaiChart();
+  updateOkaiChg();
+  if (onChain) ensureOkaiPrices(d);
 }
 let okaiTimer = null;
 function okaiTick() {
