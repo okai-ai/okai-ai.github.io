@@ -222,8 +222,9 @@ button{font-family:inherit;cursor:pointer}
 .kv b{color:var(--ink);font-size:14px}
 .kv.reward b{font-size:16px}
 .prog-title{display:flex;justify-content:space-between;font-size:12px;color:var(--gray);margin:14px 0 8px}
-.prog{height:8px;border-radius:99px;background:var(--bg);overflow:hidden}
-.prog i{display:block;height:100%;border-radius:99px;background:var(--bk);transition:width .4s ease}
+.prog{display:flex;gap:6px;height:8px}
+.prog i{flex:1;height:100%;border-radius:99px;background:var(--line);transition:background .35s ease}
+.prog i.on{background:var(--bk)}
 .btn-row{display:flex;gap:10px;margin-top:16px}
 .btn{flex:1;padding:14px 0;border-radius:14px;font-size:15px;font-weight:700;border:1px solid transparent}
 .btn.black{background:var(--bk);color:#fff}
@@ -567,7 +568,7 @@ button{font-family:inherit;cursor:pointer}
             <div class="kv"><span>全网已结算天数</span><b id="daysVal">-</b></div>
             <div class="kv"><span>递增规则</span><b id="boostVal">-</b></div>
             <div class="prog-title"><span>合约状态</span><b id="progVal">-</b></div>
-            <div class="prog"><i id="progBar"></i></div>
+            <div class="prog" id="progDots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
             <div class="kv reward"><span>待领取 OKB（累计）</span><b id="pendingVal">-</b></div>
             <button class="btn black wide" id="claimBtn">领取</button>
             <button class="btn ghost" id="dayBtn" disabled>每日 0:00 链上自动结算</button>
@@ -1079,10 +1080,10 @@ function switchView(name) {
   viewNames.forEach(v => $('#view-' + v).classList.toggle('on', v === name));
   $$('.rail-item').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   if (name === 'market') renderMarket();
-  if (name === 'pool') renderPool();
+  if (name === 'pool') { renderPool(); if (chainMode && state.addr) loadChain(state.addr).then(() => renderPool()); }
   if (name === 'share') { renderInvite(); if (chainMode && state.addr) loadChain(state.addr).then(() => renderInvite()); }
   if (name === 'tpl') renderTpl();
-  if (name === 'okai') { renderOkai(); ensureOkaiTick(); }
+  if (name === 'okai') { renderOkai(); ensureOkaiTick(); if (chainMode && state.addr) loadChain(state.addr).then(() => renderOkai()); }
 }
 function gotoView(name) {
   showScreen('app');
@@ -1096,16 +1097,24 @@ function openApp() {
 /* ---------- 矿池：核心规则（金本位 · 每日 0:00 抓 OKX 实时价结算） ---------- */
 const calcBase = stake => stake;                                // 金本位：产出基数 = 质押 U（1:1，不乘倍数）
 const calcRate = dsc => Math.min(0.003 + Math.floor(dsc / 7) * 0.001, 0.01);   // 基础千三，每7天+千一，最高加到 1% 封顶
+/* 合约状态：7 个点，按已结算天数一天亮一个点；第 7 天满格，下一天从第 1 个点重新开始 */
+function setProgDots(n) {
+  const el = document.getElementById('progDots'); if (!el) return;
+  const k = Math.max(0, Math.min(7, Math.round(Number(n) || 0)));
+  Array.prototype.forEach.call(el.children, (c, i) => c.classList.toggle('on', i < k));
+}
 function renderPool() {
   if (chainMode && chainData) {
     const d = chainData;
     $('#balVal').textContent = fmt(d.usdtBal);
     const bn = $('#balNote'); if (bn) bn.textContent = '（链上 USDT 余额）';
     $('#rateVal').textContent = (d.rate * 100).toFixed(1) + '%';
-    $('#daysVal').textContent = (d.dayCount || 0) + ' 天';
+    const dc = Math.max(0, Number(d.dayCount || 0));
+    $('#daysVal').textContent = dc + ' 天';
     $('#boostVal').textContent = '每 7 天 +0.1% · 上限 1%';
-    $('#progVal').textContent = d.paused ? '暂停' : '运行中';
-    $('#progBar').style.width = '4%';
+    const cyc = dc > 0 ? ((dc % 7) || 7) : 0;   // 第 7 天满格，第 8 天从 1 个点亮起
+    setProgDots(cyc);
+    $('#progVal').textContent = d.paused ? '暂停' : (cyc + ' / 7 天');
     $('#pendingVal').textContent = fmtOkb(d.pending) + ' OKB';
     $('#totalStakeVal').textContent = fmt2(d.stake) + ' USDT';
     $('#prodVal').textContent = fmtOkb(d.pending + d.claimed) + ' OKB';
@@ -1120,7 +1129,7 @@ function renderPool() {
   $('#daysVal').textContent = '—';
   $('#boostVal').textContent = '—';
   $('#progVal').textContent = '未连接';
-  $('#progBar').style.width = '4%';
+  setProgDots(0);
   $('#pendingVal').textContent = '—';
   $('#totalStakeVal').textContent = '—';
   $('#prodVal').textContent = '—';
@@ -2777,6 +2786,11 @@ function init() {
   /* 每日 0:00 由链上 keeper 抓 OKX 实时价结算（keeper.sh），前端不再本地结算 */
   if (q.get('test') === '1') setTimeout(runSelftest, 600);
 }
+/* 手机从后台切回来时重新读一次链上数据，避免隔夜还显示旧数 */
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !chainMode || !state.addr) return;
+  loadChain(state.addr).then(() => { renderPool(); renderOkai(); renderInvite(); });
+});
 window.addEventListener('error', e => {
   const p = $('#testPanel');
   if (p && p.style.display === 'block') p.innerHTML += '<div class="r fail">JS ERROR: ' + (e.message || 'unknown') + '</div>';
