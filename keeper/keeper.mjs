@@ -1,11 +1,11 @@
-/* OKAI 矿池每日结算（合约 V5 · GitHub Actions 兜底版）
+/* OKAI 矿池每日结算（合约 V4 · GitHub Actions 兜底版）
    V4 合约按「自然日（UTC+8）」判断是否已结算，所以本脚本可以高频跑：
    ①读链上 lastSettleDay ②今天还没结算 → 抓 OKX/Gate 实时 OKB 价 + 按定价模型算当日 OKAI 价 → dailySettle
    ③落后多天 → 先 settleBackfill 把漏掉的历史天补录 ④OKAI 每日通缩燃烧 ⑤奖池余额体检
    私钥只从环境变量 OKAI_KEEPER_KEY 读取（GitHub Secret），绝不写进仓库、绝不打印。 */
 import { ethers } from 'ethers';
 
-const POOL = process.env.POOL_ADDR || '0x7a60d41614AE4dd496176e1EF4f0B2701B32Cf20'; // 矿池合约 V5（U 计价 + 3 倍算力）
+const POOL = process.env.POOL_ADDR || '0x89f31A1E9283Bc920F3477d31DB7e2a7F9b12DBD'; // 矿池合约 V4
 const OKAI = process.env.OKAI_ADDR || '0x6C378f026f8fd1a99E25D8495280396854485918'; // OKAI 代币
 const RPCS = ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com', 'https://xlayer.drpc.org'];
 const LOW_BAL = 0.05;      // 奖池低于该值告警（OKB）
