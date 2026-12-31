@@ -564,11 +564,11 @@ button{font-family:inherit;cursor:pointer}
             <div class="kv"><span>累计质押</span><b id="totalStakeVal">-</b></div>
             <div class="kv"><span>每日释放</span><b id="rateVal">-</b></div>
             <div class="kv"><span>每 7 天递增（上限 1%）</span><b>+0.1%</b></div>
-            <div class="kv"><span>已连续持有</span><b id="daysVal">-</b></div>
-            <div class="kv"><span>距下次递增</span><b id="boostVal">-</b></div>
-            <div class="prog-title"><span>释放进度（7 天周期）</span><b id="progVal">-</b></div>
+            <div class="kv"><span>全网已结算天数</span><b id="daysVal">-</b></div>
+            <div class="kv"><span>递增规则</span><b id="boostVal">-</b></div>
+            <div class="prog-title"><span>合约状态</span><b id="progVal">-</b></div>
             <div class="prog"><i id="progBar"></i></div>
-            <div class="kv reward"><span>今日可领取</span><b id="pendingVal">-</b></div>
+            <div class="kv reward"><span>待领取 OKB（累计）</span><b id="pendingVal">-</b></div>
             <button class="btn black wide" id="claimBtn">领取</button>
             <button class="btn ghost" id="dayBtn" disabled>每日 0:00 链上自动结算</button>
           </div>
@@ -719,8 +719,8 @@ const DEMO_OKB_USD = 1; // 兜底汇率（行情源不可达时）
 
 /* =====================================================================
    链上正式版配置（X Layer / chainId 196）
-   - 矿池：0xBA7BE775280959B351D11E223B9767Be18bE3499
-   - OKAI 代币：0x3498Db492567c1103d6A65Ae356768ba9705DE53
+   - 矿池（V4）：0x89f31A1E9283Bc920F3477d31DB7e2a7F9b12DBD
+   - OKAI 代币：0x6C378f026f8fd1a99E25D8495280396854485918
    - USDT0（OKX 标准稳定币 6 位小数）：0x779Ded0c9e1022225f8E0630b35a9b54bE713736
    未连接钱包时不显示数据；链上 RPC 多端点自动切换
    ===================================================================== */
