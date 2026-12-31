@@ -1490,9 +1490,9 @@ function ensureOkaiTick() { if (okaiTimer) return; okaiTimer = setInterval(okaiT
 /* ---------- AI 对话：DeepSeek 主通道 + 备用 AI + 本地兜底 ---------- */
 const DS_HOST = 'https://api.deepseek.com';
 /* 中转服务地址：Key 存在服务端，前端不再内置任何 Key。留空则退回用户自填 Key 直连 */
-const DS_PROXY = 'https://ep-0jthnykrfpb42cpm7es90e81fb.ep.tianacloud.com';
+const DS_PROXY = 'https://okai.86.107.101.239.sslip.io';
 /* 中转入口凭据：只用于放行访问本服务的公开入口，不含任何用户身份，也不含模型 Key */
-const DS_PROXY_TOKEN = 'tia_1mNj4iu1aZW8H9DPKVXNTnkBZMagim5JsWpfIlKOTgdQ';
+const DS_PROXY_TOKEN = '';
 const DS_URL = DS_PROXY ? DS_PROXY + '/chat/completions' : DS_HOST + '/chat/completions';
 const DS_BALANCE = DS_PROXY ? DS_PROXY + '/balance' : DS_HOST + '/user/balance';
 let aiSigCache = null;
